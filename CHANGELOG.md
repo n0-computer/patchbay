@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.8.0](https://github.com/n0-computer/patchbay/compare/patchbay-v0.7.1..patchbay-v0.8.0) - 2026-11-26
+
+### ⛰️  Features
+
+- *(userns)* Add init_userns_keep_uid to keep the caller's uid ([#91](https://github.com/n0-computer/patchbay/issues/91)) - ([c084f10](https://github.com/n0-computer/patchbay/commit/c084f1001a5f57c828b2e3f7c7712f6c3944b852))
+- Put the lab DNS server behind a dns-server feature ([#80](https://github.com/n0-computer/patchbay/issues/80)) - ([e5a07ec](https://github.com/n0-computer/patchbay/commit/e5a07ec33de3224b1c3ec2a4bb3658c6954a431f))
+- [**breaking**] Add Iface::carrier_down and carrier_up to simulate a pulled cable ([#64](https://github.com/n0-computer/patchbay/issues/64)) - ([848c1e6](https://github.com/n0-computer/patchbay/commit/848c1e67bc6d2acc91b21771abb2eeaa1b77618c))
+- [**breaking**] Mark the public API as non_exhaustive where it will grow ([#85](https://github.com/n0-computer/patchbay/issues/85)) - ([4f704e0](https://github.com/n0-computer/patchbay/commit/4f704e0ed5fc0db3bff18f9d26f650511a255e64))
+- Retry binds on EADDRINUSE, document rebinding fixed ports ([#95](https://github.com/n0-computer/patchbay/issues/95)) - ([cf7a86b](https://github.com/n0-computer/patchbay/commit/cf7a86bfaf6abb87f8c89a42acb28125e24398e0))
+- [**breaking**] Init_userns keeps the caller's uid, run commands as root via as_root() ([#94](https://github.com/n0-computer/patchbay/issues/94)) - ([f73eea9](https://github.com/n0-computer/patchbay/commit/f73eea916cffff61a456120c1f4034f7d70d051c))
+
+### 🐛 Bug Fixes
+
+- Renew_ip keeps the default route ([#79](https://github.com/n0-computer/patchbay/issues/79)) - ([8c6996a](https://github.com/n0-computer/patchbay/commit/8c6996a9fbce7177013132d9f913948b09e3abb6))
+
+### 📚 Documentation
+
+- Fix broken rustdoc links, check docs in CI, correct the step action default ([#96](https://github.com/n0-computer/patchbay/issues/96)) - ([b2df935](https://github.com/n0-computer/patchbay/commit/b2df9352b0afeac7f82d52614f80279b52ca8f90))
+
+### 🧪 Testing
+
+- Add ECN transparency tests ([#36](https://github.com/n0-computer/patchbay/issues/36)) - ([db583b1](https://github.com/n0-computer/patchbay/commit/db583b10fca9be20c23bfea577e752fd91c5970e))
+
+### ⚙️ Miscellaneous Tasks
+
+- Replace rtnetlink and nix with netlink-proto and rustix ([#83](https://github.com/n0-computer/patchbay/issues/83)) - ([51e0bce](https://github.com/n0-computer/patchbay/commit/51e0bcead68f22c9f6312e70bf8dc0a0c39040c6))
+- Replace futures with futures-lite ([#92](https://github.com/n0-computer/patchbay/issues/92)) - ([23e1def](https://github.com/n0-computer/patchbay/commit/23e1def2666803d53833436081d15783fa1d8188))
+
+### Deps
+
+- [**breaking**] Replace hickory with simple-dns and n0-dns-resolver ([#93](https://github.com/n0-computer/patchbay/issues/93)) - ([72070a5](https://github.com/n0-computer/patchbay/commit/72070a51fd932e335c294644dc9dd7559b84bb44))
+
 ## [0.7.1](https://github.com/n0-computer/patchbay/compare/patchbay-v0.7.0..0.7.1) - 2026-11-19
 
 ### 🐛 Bug Fixes
