@@ -80,6 +80,35 @@ pub struct LinkCondition {
     pub duplicate_pct: f32,
     /// Bit-error corruption percentage, from 0.0 to 100.0.
     pub corrupt_pct: f32,
+    /// The shape of the delay's spread around `latency_ms`.
+    ///
+    /// `None` keeps `netem`'s uniform spread of `jitter_ms` either side.
+    /// Measured delays are rarely uniform: most packets arrive near the
+    /// minimum and a few much later, which [`DelayDist::Pareto`] and
+    /// [`DelayDist::ParetoNormal`] model. Needs `netem`'s distribution tables
+    /// (`/usr/lib/tc` or `/usr/share/tc`, shipped with iproute2).
+    pub jitter_dist: Option<DelayDist>,
+    /// Mean time between delivery slots in milliseconds, or `None` for none.
+    ///
+    /// With slots, `netem` holds the packets that are due and sends them only
+    /// at the start of a slot, as links with a shared medium or a scheduled
+    /// uplink do (Wi-Fi aggregation, cable and cellular uplink grants). A
+    /// packet that arrives at an idle link waits for the next slot; a burst
+    /// leaves in one slot or, past [`slot_bytes`](Self::slot_bytes) or
+    /// [`slot_packets`](Self::slot_packets), over several. Slots keep the
+    /// packets in order.
+    pub slot_ms: Option<f32>,
+    /// How much the time between slots varies, in milliseconds.
+    ///
+    /// Without [`slot_dist`](Self::slot_dist), slot gaps are uniform in
+    /// `slot_ms +- slot_jitter_ms`.
+    pub slot_jitter_ms: f32,
+    /// The shape of the slot gaps' spread, `None` for uniform.
+    pub slot_dist: Option<DelayDist>,
+    /// The most bytes one slot sends, `None` for no limit.
+    pub slot_bytes: Option<u32>,
+    /// The most packets one slot sends, `None` for no limit.
+    pub slot_packets: Option<u32>,
     /// Human-readable name, set by the preset constructors.
     ///
     /// Carried into lab events and the devtools timeline so a link reads as
@@ -104,6 +133,12 @@ impl LinkCondition {
             reorder_pct: 0.0,
             duplicate_pct: 0.0,
             corrupt_pct: 0.0,
+            jitter_dist: None,
+            slot_ms: None,
+            slot_jitter_ms: 0.0,
+            slot_dist: None,
+            slot_bytes: None,
+            slot_packets: None,
             label: None,
         }
     }
@@ -344,6 +379,37 @@ impl LinkCondition {
         self
     }
 
+    /// Sets the shape of the delay's spread around the latency.
+    pub const fn jitter_dist(mut self, dist: DelayDist) -> Self {
+        self.jitter_dist = Some(dist);
+        self
+    }
+
+    /// Delivers in slots `ms` apart on average, `jitter_ms` either side (see [`slot_ms`](Self::slot_ms)).
+    pub const fn slots(mut self, ms: f32, jitter_ms: f32) -> Self {
+        self.slot_ms = Some(ms);
+        self.slot_jitter_ms = jitter_ms;
+        self
+    }
+
+    /// Sets the shape of the slot gaps' spread.
+    pub const fn slot_dist(mut self, dist: DelayDist) -> Self {
+        self.slot_dist = Some(dist);
+        self
+    }
+
+    /// Limits each slot to `bytes`.
+    pub const fn slot_bytes(mut self, bytes: u32) -> Self {
+        self.slot_bytes = Some(bytes);
+        self
+    }
+
+    /// Limits each slot to `packets`.
+    pub const fn slot_packets(mut self, packets: u32) -> Self {
+        self.slot_packets = Some(packets);
+        self
+    }
+
     /// Sets the human-readable name carried into events and the devtools UI.
     pub const fn label(mut self, label: &'static str) -> Self {
         self.label = Some(label);
@@ -378,6 +444,16 @@ impl<'de> Deserialize<'de> for LinkCondition {
             duplicate_pct: f32,
             #[serde(deserialize_with = "coerce::f32_or_string")]
             corrupt_pct: f32,
+            jitter_dist: Option<DelayDist>,
+            #[serde(deserialize_with = "coerce::opt_f32_or_string")]
+            slot_ms: Option<f32>,
+            #[serde(deserialize_with = "coerce::f32_or_string")]
+            slot_jitter_ms: f32,
+            slot_dist: Option<DelayDist>,
+            #[serde(deserialize_with = "coerce::opt_u32_or_string")]
+            slot_bytes: Option<u32>,
+            #[serde(deserialize_with = "coerce::opt_u32_or_string")]
+            slot_packets: Option<u32>,
         }
 
         #[derive(Deserialize)]
@@ -401,6 +477,12 @@ impl<'de> Deserialize<'de> for LinkCondition {
                 reorder_pct: f.reorder_pct,
                 duplicate_pct: f.duplicate_pct,
                 corrupt_pct: f.corrupt_pct,
+                jitter_dist: f.jitter_dist,
+                slot_ms: f.slot_ms,
+                slot_jitter_ms: f.slot_jitter_ms,
+                slot_dist: f.slot_dist,
+                slot_bytes: f.slot_bytes,
+                slot_packets: f.slot_packets,
                 label: None,
             }),
         }
@@ -439,6 +521,24 @@ mod coerce {
         }
     }
 
+    /// Accepts a number, a string, or null, as [`opt_u32_or_string`] does.
+    pub(super) fn opt_f32_or_string<'de, D: Deserializer<'de>>(
+        de: D,
+    ) -> Result<Option<f32>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Val {
+            Num(f32),
+            Str(String),
+        }
+        match Option::<Val>::deserialize(de)? {
+            None => Ok(None),
+            Some(Val::Num(n)) => Ok(Some(n)),
+            Some(Val::Str(s)) if s.is_empty() => Ok(None),
+            Some(Val::Str(s)) => s.parse().map(Some).map_err(serde::de::Error::custom),
+        }
+    }
+
     /// Accepts a number, a string, or null, mapping null and the empty string
     /// to `None` so an unset knob stays unset.
     pub(super) fn opt_u32_or_string<'de, D: Deserializer<'de>>(
@@ -457,6 +557,107 @@ mod coerce {
             Some(Val::Str(s)) => s.parse().map(Some).map_err(serde::de::Error::custom),
         }
     }
+}
+
+/// The shape of a spread of delays, one of `netem`'s distribution tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum DelayDist {
+    /// Normal (Gaussian).
+    Normal,
+    /// Pareto: most values near the low end, a long tail above.
+    Pareto,
+    /// A mix of Pareto and normal: a tail, less extreme than Pareto's.
+    #[serde(rename = "paretonormal")]
+    ParetoNormal,
+}
+
+impl DelayDist {
+    /// Returns the name of the `netem` table.
+    pub fn table(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Pareto => "pareto",
+            Self::ParetoNormal => "paretonormal",
+        }
+    }
+}
+
+/// Formats milliseconds for `tc` in microseconds, which keeps fractions.
+fn us(ms: f32) -> String {
+    format!("{}us", (f64::from(ms) * 1000.0).round().max(0.0))
+}
+
+/// Returns the `netem` arguments for `limits`, after `netem`.
+fn netem_args(limits: &LinkCondition) -> Vec<String> {
+    let mut args = Vec::new();
+    if limits.latency_ms > 0 || limits.jitter_ms > 0 {
+        args.push("delay".into());
+        args.push(format!("{}ms", limits.latency_ms));
+        if limits.jitter_ms > 0 {
+            args.push(format!("{}ms", limits.jitter_ms));
+            if let Some(dist) = limits.jitter_dist {
+                args.push("distribution".into());
+                args.push(dist.table().into());
+            }
+        }
+    }
+    if limits.loss_pct > 0.0 {
+        args.push("loss".into());
+        match limits.loss_burst_pkts {
+            // Gilbert-Elliott: a good state (no loss) and a bad state
+            // (always lose), so losses arrive in bursts. With `p` = good->bad
+            // and `r` = bad->good transition probabilities, the mean bad run
+            // (burst length) is 1/r and the long-run loss rate is p/(p+r).
+            // Invert for a target loss L and mean burst length B:
+            //   r = 1/B,  p = L / (B * (1 - L)).
+            Some(burst) if burst >= 2 => {
+                let l = (limits.loss_pct as f64 / 100.0).clamp(0.0, 0.999);
+                let b = burst as f64;
+                let r = 100.0 / b;
+                let p = 100.0 * l / (b * (1.0 - l));
+                args.push("gemodel".into());
+                args.push(format!("{p:.4}%"));
+                args.push(format!("{r:.4}%"));
+            }
+            _ => args.push(format!("{:.3}%", limits.loss_pct)),
+        }
+    }
+    if limits.reorder_pct > 0.0 {
+        args.push("reorder".into());
+        args.push(format!("{:.3}%", limits.reorder_pct));
+    }
+    if limits.duplicate_pct > 0.0 {
+        args.push("duplicate".into());
+        args.push(format!("{:.3}%", limits.duplicate_pct));
+    }
+    if limits.corrupt_pct > 0.0 {
+        args.push("corrupt".into());
+        args.push(format!("{:.3}%", limits.corrupt_pct));
+    }
+    if let Some(slot) = limits.slot_ms {
+        let jitter = limits.slot_jitter_ms.max(0.0);
+        args.push("slot".into());
+        match limits.slot_dist {
+            Some(dist) if jitter > 0.0 => {
+                args.extend([
+                    "distribution".into(),
+                    dist.table().into(),
+                    us(slot),
+                    us(jitter),
+                ]);
+            }
+            _ => args.extend([us((slot - jitter).max(0.0)), us(slot + jitter)]),
+        }
+        if let Some(packets) = limits.slot_packets {
+            args.extend(["packets".into(), packets.to_string()]);
+        }
+        if let Some(bytes) = limits.slot_bytes {
+            args.extend(["bytes".into(), bytes.to_string()]);
+        }
+    }
+    args
 }
 
 /// Applies netem impairment on `ifname`. Caller must already be in the target ns.
@@ -512,47 +713,7 @@ impl<'a> Qdisc<'a> {
             "1:".into(),
             "netem".into(),
         ];
-
-        if limits.latency_ms > 0 || limits.jitter_ms > 0 {
-            args.push("delay".into());
-            args.push(format!("{}ms", limits.latency_ms));
-            if limits.jitter_ms > 0 {
-                args.push(format!("{}ms", limits.jitter_ms));
-            }
-        }
-        if limits.loss_pct > 0.0 {
-            args.push("loss".into());
-            match limits.loss_burst_pkts {
-                // Gilbert-Elliott: a good state (no loss) and a bad state
-                // (always lose), so losses arrive in bursts. With `p` = good->bad
-                // and `r` = bad->good transition probabilities, the mean bad run
-                // (burst length) is 1/r and the long-run loss rate is p/(p+r).
-                // Invert for a target loss L and mean burst length B:
-                //   r = 1/B,  p = L / (B * (1 - L)).
-                Some(burst) if burst >= 2 => {
-                    let l = (limits.loss_pct as f64 / 100.0).clamp(0.0, 0.999);
-                    let b = burst as f64;
-                    let r = 100.0 / b;
-                    let p = 100.0 * l / (b * (1.0 - l));
-                    args.push("gemodel".into());
-                    args.push(format!("{p:.4}%"));
-                    args.push(format!("{r:.4}%"));
-                }
-                _ => args.push(format!("{:.3}%", limits.loss_pct)),
-            }
-        }
-        if limits.reorder_pct > 0.0 {
-            args.push("reorder".into());
-            args.push(format!("{:.3}%", limits.reorder_pct));
-        }
-        if limits.duplicate_pct > 0.0 {
-            args.push("duplicate".into());
-            args.push(format!("{:.3}%", limits.duplicate_pct));
-        }
-        if limits.corrupt_pct > 0.0 {
-            args.push("corrupt".into());
-            args.push(format!("{:.3}%", limits.corrupt_pct));
-        }
+        args.extend(netem_args(&limits));
 
         let mut cmd = Command::new("tc");
         cmd.args(&args);
@@ -744,6 +905,46 @@ mod tests {
         let cond = parse(r#"condition = { latency_ms = "200", rate_kbit = "500" }"#);
         assert_eq!(cond.latency_ms, 200);
         assert_eq!(cond.rate_kbit, Some(500));
+    }
+
+    #[test]
+    fn netem_args_carry_distributions_and_slots() {
+        let cond = LinkCondition::new()
+            .latency_ms(6)
+            .jitter_ms(2)
+            .jitter_dist(DelayDist::ParetoNormal)
+            .slots(4.5, 1.5)
+            .slot_bytes(15_000);
+        assert_eq!(
+            netem_args(&cond).join(" "),
+            "delay 6ms 2ms distribution paretonormal slot 3000us 6000us bytes 15000"
+        );
+        let cond = LinkCondition::new()
+            .slots(2.0, 2.0)
+            .slot_dist(DelayDist::Pareto)
+            .slot_packets(8);
+        assert_eq!(
+            netem_args(&cond).join(" "),
+            "slot distribution pareto 2000us 2000us packets 8"
+        );
+        assert_eq!(
+            netem_args(&LinkCondition::wifi())
+                .join(" ")
+                .split(' ')
+                .next(),
+            Some("delay")
+        );
+    }
+
+    #[test]
+    fn deserializes_distributions_and_slots() {
+        let cond = parse(
+            r#"condition = { jitter_ms = 3, jitter_dist = "paretonormal", slot_ms = "4.5", slot_jitter_ms = 1, slot_bytes = 9000 }"#,
+        );
+        assert_eq!(cond.jitter_dist, Some(DelayDist::ParetoNormal));
+        assert_eq!(cond.slot_ms, Some(4.5));
+        assert_eq!(cond.slot_bytes, Some(9000));
+        assert_eq!(cond.slot_packets, None);
     }
 
     #[test]

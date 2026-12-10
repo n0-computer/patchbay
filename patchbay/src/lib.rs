@@ -243,8 +243,8 @@ pub use firewall::PortPolicy;
 pub use iface::{Iface, IfaceConfig};
 pub use ipnet::Ipv4Net;
 pub use lab::{
-    ConntrackTimeouts, DefaultRegions, Firewall, FirewallConfig, FirewallConfigBuilder, IpSupport,
-    Ipv6DadMode, Ipv6Profile, Ipv6ProvisioningMode, Ix, Lab, LabBuilder, LinkCondition,
+    ConntrackTimeouts, DefaultRegions, DelayDist, Firewall, FirewallConfig, FirewallConfigBuilder,
+    IpSupport, Ipv6DadMode, Ipv6Profile, Ipv6ProvisioningMode, Ix, Lab, LabBuilder, LinkCondition,
     LinkDirection, Nat, NatConfig, NatConfigBuilder, NatConfigError, NatFiltering, NatMapping,
     NatV6Mode, OutDir, Region, RegionLink, TestGuard,
 };

@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, debug_span};
 
-pub use crate::qdisc::LinkCondition;
+pub use crate::qdisc::{DelayDist, LinkCondition};
 use crate::{
     config::LabConfig,
     core::{
