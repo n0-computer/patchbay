@@ -80,30 +80,15 @@ pub struct LinkCondition {
     pub duplicate_pct: f32,
     /// Bit-error corruption percentage, from 0.0 to 100.0.
     pub corrupt_pct: f32,
-    /// The shape of the delay's spread around `latency_ms`.
-    ///
-    /// `None` keeps `netem`'s uniform spread of `jitter_ms` either side.
-    /// Measured delays are rarely uniform: most packets arrive near the
-    /// minimum and a few much later, which [`DelayDist::Pareto`] and
-    /// [`DelayDist::ParetoNormal`] model. Needs `netem`'s distribution tables
-    /// (`/usr/lib/tc` or `/usr/share/tc`, shipped with iproute2).
+    /// Shape of the jitter around `latency_ms`, `None` for uniform.
     pub jitter_dist: Option<DelayDist>,
-    /// Mean time between delivery slots in milliseconds, or `None` for none.
+    /// Mean gap between delivery slots in milliseconds, `None` for no slots.
     ///
-    /// With slots, `netem` holds the packets that are due and sends them only
-    /// at the start of a slot, as links with a shared medium or a scheduled
-    /// uplink do (Wi-Fi aggregation, cable and cellular uplink grants). A
-    /// packet that arrives at an idle link waits for the next slot; a burst
-    /// leaves in one slot or, past [`slot_bytes`](Self::slot_bytes) or
-    /// [`slot_packets`](Self::slot_packets), over several. Slots keep the
-    /// packets in order.
+    /// A burst past the slot's byte or packet limit waits for the next slot.
     pub slot_ms: Option<f32>,
-    /// How much the time between slots varies, in milliseconds.
-    ///
-    /// Without [`slot_dist`](Self::slot_dist), slot gaps are uniform in
-    /// `slot_ms +- slot_jitter_ms`.
+    /// Spread of the slot gaps in milliseconds, uniform around `slot_ms` without `slot_dist`.
     pub slot_jitter_ms: f32,
-    /// The shape of the slot gaps' spread, `None` for uniform.
+    /// Shape of the slot gaps' spread, `None` for uniform.
     pub slot_dist: Option<DelayDist>,
     /// The most bytes one slot sends, `None` for no limit.
     pub slot_bytes: Option<u32>,
@@ -385,7 +370,7 @@ impl LinkCondition {
         self
     }
 
-    /// Delivers in slots `ms` apart on average, `jitter_ms` either side (see [`slot_ms`](Self::slot_ms)).
+    /// Delivers in slots `ms` apart on average, spread by `jitter_ms`.
     pub const fn slots(mut self, ms: f32, jitter_ms: f32) -> Self {
         self.slot_ms = Some(ms);
         self.slot_jitter_ms = jitter_ms;
@@ -559,16 +544,16 @@ mod coerce {
     }
 }
 
-/// The shape of a spread of delays, one of `netem`'s distribution tables.
+/// A `netem` distribution table, shipped with iproute2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum DelayDist {
-    /// Normal (Gaussian).
+    /// Selects `normal.dist`.
     Normal,
-    /// Pareto: most values near the low end, a long tail above.
+    /// Selects `pareto.dist`, the longest tail.
     Pareto,
-    /// A mix of Pareto and normal: a tail, less extreme than Pareto's.
+    /// Selects `paretonormal.dist`, a shorter tail than Pareto's.
     #[serde(rename = "paretonormal")]
     ParetoNormal,
 }
@@ -584,7 +569,7 @@ impl DelayDist {
     }
 }
 
-/// Formats milliseconds for `tc` in microseconds, which keeps fractions.
+/// Formats milliseconds for `tc` in microseconds, keeping fractions.
 fn us(ms: f32) -> String {
     format!("{}us", (f64::from(ms) * 1000.0).round().max(0.0))
 }
