@@ -1233,3 +1233,32 @@ async fn carrier_down_dummy_fails() -> Result<()> {
     assert!(docker0.carrier_up().await.is_err());
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+#[traced_test]
+async fn a_seed_reaches_the_netem() -> Result<()> {
+    check_caps()?;
+    let lab = Lab::new().await?;
+    let dc = lab.add_router("dc1").build().await?;
+    let dev = lab
+        .add_device("dev1")
+        .iface("eth0", dc.id())
+        .build()
+        .await?;
+    let cond = LinkCondition::new()
+        .latency_ms(5)
+        .bursty_loss(1.0)
+        .seed(4242);
+    dev.iface("eth0")
+        .context("eth0")?
+        .set_condition(cond, LinkDirection::Egress)
+        .await?;
+    let shown = dev.run_sync(|| {
+        let out = std::process::Command::new("tc")
+            .args(["-j", "qdisc", "show", "dev", "eth0"])
+            .output()?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    })?;
+    assert!(shown.contains("\"seed\":4242"), "{shown}");
+    Ok(())
+}

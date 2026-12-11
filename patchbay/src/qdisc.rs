@@ -94,6 +94,11 @@ pub struct LinkCondition {
     pub slot_bytes: Option<u32>,
     /// The most packets one slot sends, `None` for no limit.
     pub slot_packets: Option<u32>,
+    /// Seed of netem's random draws, `None` for a random seed.
+    ///
+    /// Two links with the same seed and the same packets draw the same loss,
+    /// jitter and slots.
+    pub seed: Option<u64>,
     /// Human-readable name, set by the preset constructors.
     ///
     /// Carried into lab events and the devtools timeline so a link reads as
@@ -124,6 +129,7 @@ impl LinkCondition {
             slot_dist: None,
             slot_bytes: None,
             slot_packets: None,
+            seed: None,
             label: None,
         }
     }
@@ -395,6 +401,12 @@ impl LinkCondition {
         self
     }
 
+    /// Seeds netem's random draws.
+    pub const fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
     /// Sets the human-readable name carried into events and the devtools UI.
     pub const fn label(mut self, label: &'static str) -> Self {
         self.label = Some(label);
@@ -439,6 +451,7 @@ impl<'de> Deserialize<'de> for LinkCondition {
             slot_bytes: Option<u32>,
             #[serde(deserialize_with = "coerce::opt_u32_or_string")]
             slot_packets: Option<u32>,
+            seed: Option<u64>,
         }
 
         #[derive(Deserialize)]
@@ -468,6 +481,7 @@ impl<'de> Deserialize<'de> for LinkCondition {
                 slot_dist: f.slot_dist,
                 slot_bytes: f.slot_bytes,
                 slot_packets: f.slot_packets,
+                seed: f.seed,
                 label: None,
             }),
         }
@@ -641,6 +655,9 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
         if let Some(bytes) = limits.slot_bytes {
             args.extend(["bytes".into(), bytes.to_string()]);
         }
+    }
+    if let Some(seed) = limits.seed {
+        args.extend(["seed".into(), seed.to_string()]);
     }
     args
 }
@@ -930,6 +947,14 @@ mod tests {
         assert_eq!(cond.slot_ms, Some(4.5));
         assert_eq!(cond.slot_bytes, Some(9000));
         assert_eq!(cond.slot_packets, None);
+    }
+
+    #[test]
+    fn a_seed_goes_last_and_reads_back() {
+        let cond = LinkCondition::new().latency_ms(2).bursty_loss(1.0).seed(7);
+        assert!(netem_args(&cond).join(" ").ends_with(" seed 7"));
+        assert_eq!(parse("condition = { seed = 7 }").seed, Some(7));
+        assert_eq!(parse("condition = { latency_ms = 1 }").seed, None);
     }
 
     #[test]
