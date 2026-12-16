@@ -781,6 +781,48 @@ pub(crate) async fn apply_impair(ifname: &str, cond: LinkCondition) -> Result<()
     Ok(())
 }
 
+/// Counters of a single qdisc, as `tc -s qdisc show` prints them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QdiscStats {
+    /// Kind of the qdisc, such as `netem` or `tbf`.
+    pub kind: String,
+    /// Handle of the qdisc, such as `1:`.
+    pub handle: String,
+    /// Class the qdisc hangs from, `None` at the root.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Bytes sent.
+    pub bytes: u64,
+    /// Packets sent.
+    pub packets: u64,
+    /// Packets dropped, by a full queue or by netem's loss.
+    pub drops: u64,
+    /// Times the qdisc held back a packet over its rate.
+    pub overlimits: u64,
+    /// Packets put back into the queue.
+    pub requeues: u64,
+    /// Bytes queued now.
+    pub backlog: u64,
+    /// Packets queued now.
+    pub qlen: u64,
+}
+
+impl QdiscStats {
+    /// Parses the output of `tc -s -j qdisc show`.
+    fn parse_list(json: &[u8]) -> Result<Vec<Self>> {
+        serde_json::from_slice(json).context("cannot parse tc's qdisc statistics")
+    }
+}
+
+/// Returns the counters of the qdiscs on `ifname`. Caller must already be in the target ns.
+pub(crate) async fn qdisc_stats(ifname: &str) -> Result<Vec<QdiscStats>> {
+    let mut cmd = Command::new("tc");
+    cmd.args(["-s", "-j", "qdisc", "show", "dev", ifname]);
+    let shown = tc_output(cmd, "tc -s qdisc show").await?;
+    QdiscStats::parse_list(&shown)
+}
+
 pub(crate) async fn remove_qdisc(ifname: &str) {
     let qdisc = Qdisc::new(ifname);
     qdisc.clear_root().await;
@@ -849,7 +891,13 @@ impl<'a> Qdisc<'a> {
     }
 }
 
-async fn ensure_success(mut cmd: Command, context: &str) -> Result<()> {
+async fn ensure_success(cmd: Command, context: &str) -> Result<()> {
+    tc_output(cmd, context).await?;
+    Ok(())
+}
+
+/// Runs `cmd` and returns its stdout.
+async fn tc_output(mut cmd: Command, context: &str) -> Result<Vec<u8>> {
     // Retry on transient EAGAIN (os error 11) which can happen on
     // resource-constrained CI runners when many namespaces are being
     // created/torn down in quick succession.
@@ -859,7 +907,7 @@ async fn ensure_success(mut cmd: Command, context: &str) -> Result<()> {
             tokio::time::sleep(std::time::Duration::from_millis(50 * attempt as u64)).await;
         }
         match cmd.output().await {
-            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) if out.status.success() => return Ok(out.stdout),
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 bail!("{context} failed: {stderr}");
@@ -1114,6 +1162,34 @@ mod tests {
         assert_eq!(kernel_version("6-rc1"), None);
         assert!(kernel_version("5.15.0").is_some_and(|v| v < NETEM_SEED_KERNEL));
         assert!(kernel_version("6.6.0").is_some_and(|v| v >= NETEM_SEED_KERNEL));
+    }
+
+    #[test]
+    fn parses_qdisc_stats() {
+        let shown = include_bytes!("../tests/fixtures/tc-stats-netem-tbf.json");
+        let stats = QdiscStats::parse_list(shown).expect("parses");
+        let [netem, tbf] = stats.as_slice() else {
+            panic!("two qdiscs: {stats:?}");
+        };
+        assert_eq!(
+            (netem.kind.as_str(), netem.handle.as_str(), &netem.parent),
+            ("netem", "1:", &None)
+        );
+        assert_eq!((netem.drops, netem.backlog, netem.qlen), (180, 3340, 20));
+        assert_eq!(
+            (tbf.kind.as_str(), tbf.parent.as_deref()),
+            ("tbf", Some("1:1"))
+        );
+        let shown = include_bytes!("../tests/fixtures/tc-stats-in-order.json");
+        let stats = QdiscStats::parse_list(shown).expect("parses");
+        assert_eq!(
+            stats
+                .iter()
+                .map(|q| (q.bytes, q.packets))
+                .collect::<Vec<_>>(),
+            [(712, 10), (712, 10)]
+        );
+        assert!(QdiscStats::parse_list(b"[]").expect("parses").is_empty());
     }
 
     #[test]

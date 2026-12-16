@@ -7,8 +7,11 @@ use ipnet::Ipv6Net;
 use tracing::{debug, trace};
 
 use crate::{
-    core::RouterConfig, netns, qdisc, wiring::set_sysctl_root, ConntrackTimeouts, LinkCondition,
-    NatConfig, NatFiltering, NatMapping, NatV6Mode,
+    core::RouterConfig,
+    netns,
+    qdisc::{self, QdiscStats},
+    wiring::set_sysctl_root,
+    ConntrackTimeouts, LinkCondition, NatConfig, NatFiltering, NatMapping, NatV6Mode,
 };
 
 /// Returns `true` when the NAT uses the fullcone DNAT map (Endpoint-Independent
@@ -473,6 +476,21 @@ pub(crate) async fn apply_impair_in(
         .await
         .context("tc impair task panicked")?
         .with_context(|| format!("cannot impair {ifname} in {ns}"))
+}
+
+/// Returns the counters of the qdiscs on `ifname` inside `ns`.
+pub(crate) async fn qdisc_stats_in(
+    netns: &netns::NetnsManager,
+    ns: &str,
+    ifname: &str,
+) -> Result<Vec<QdiscStats>> {
+    let task_ifname = ifname.to_string();
+    netns
+        .rt_handle_for(ns)?
+        .spawn(async move { qdisc::qdisc_stats(&task_ifname).await })
+        .await
+        .context("tc stats task panicked")?
+        .with_context(|| format!("cannot read the qdiscs of {ifname} in {ns}"))
 }
 
 /// Applies or removes impairment on `ifname` inside `ns`.

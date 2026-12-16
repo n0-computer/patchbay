@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, debug_span};
 
-pub use crate::qdisc::{check_netem_seed, DelayDist, LinkCondition, Slots};
+pub use crate::qdisc::{check_netem_seed, DelayDist, LinkCondition, QdiscStats, Slots};
 use crate::{
     config::LabConfig,
     core::{
@@ -29,7 +29,7 @@ use crate::{
     event::{LabEvent, LabEventKind},
     iface::IfaceConfig,
     netlink::Netlink,
-    nft::apply_or_remove_impair,
+    nft::{apply_or_remove_impair, qdisc_stats_in},
     router::{Router, RouterBuilder},
     wiring::{self, setup_root_ns_async, setup_router_async, RouterSetupData},
 };
@@ -1658,6 +1658,18 @@ impl Lab {
         let impair = impair.map(|c| c.or_way_seed(seed, &node, &ifname, LinkDirection::Egress));
         apply_or_remove_impair(&self.inner.netns, &ns, &ifname, impair).await?;
         Ok(())
+    }
+
+    /// Returns the counters of the qdiscs on the link between `a` and `b`, the root first.
+    ///
+    /// These are the qdiscs [`set_link_condition`](Self::set_link_condition) sets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the nodes are not directly connected.
+    pub async fn link_qdisc_stats(&self, a: NodeId, b: NodeId) -> Result<Vec<QdiscStats>> {
+        let (_, ns, ifname) = self.inner.core.lock().unwrap().resolve_link_target(a, b)?;
+        qdisc_stats_in(&self.inner.netns, &ns, &ifname).await
     }
 
     // ── Lookup helpers ───────────────────────────────────────────────────

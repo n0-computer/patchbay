@@ -1428,3 +1428,51 @@ async fn a_lab_seed_seeds_every_way_the_same_in_every_lab() -> Result<()> {
     assert_eq!(runs[0], runs[1]);
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+#[traced_test]
+async fn qdisc_stats_count_each_way() -> Result<()> {
+    check_caps()?;
+    let lab = Lab::new().await?;
+    let isp = lab.add_router("isp").build().await?;
+    let home = lab.add_router("home").upstream(isp.id()).build().await?;
+    let dev = lab
+        .add_device("dev")
+        .iface("eth0", home.id())
+        .build()
+        .await?;
+    let gw = home.uplink_ip().context("no home uplink ip")?;
+    let r = SocketAddr::new(IpAddr::V4(gw), 18_100);
+    let _r = home.spawn_reflector(r).await?;
+    dev.run_sync(move || test_utils::probe_udp(r, Duration::from_secs(2), None))?;
+    let eth0 = dev.iface("eth0").context("eth0")?;
+    eth0.set_condition(
+        LinkCondition::wifi().random_loss(100.0),
+        LinkDirection::Egress,
+    )
+    .await?;
+    home.set_downlink_condition(Some(LinkCondition::lan()))
+        .await?;
+    lab.set_link_condition(home.id(), isp.id(), Some(LinkCondition::lan()))
+        .await?;
+    dev.run_sync(move || {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+        for _ in 0..10 {
+            socket.send_to(b"x", r)?;
+        }
+        Ok(())
+    })?;
+    let egress = eth0.qdisc_stats(LinkDirection::Egress).await?;
+    let kinds: Vec<&str> = egress.iter().map(|q| q.kind.as_str()).collect();
+    assert_eq!(kinds, ["netem", "tbf"]);
+    assert!(egress[0].drops >= 10, "{egress:?}");
+    let ingress = eth0.qdisc_stats(LinkDirection::Ingress).await?;
+    assert!(ingress.iter().all(|q| q.kind != "netem"), "{ingress:?}");
+    assert!(eth0.qdisc_stats(LinkDirection::Both).await.is_err());
+    assert_eq!(home.downlink_qdisc_stats().await?[0].kind, "netem");
+    assert_eq!(
+        lab.link_qdisc_stats(home.id(), isp.id()).await?[0].kind,
+        "netem"
+    );
+    Ok(())
+}

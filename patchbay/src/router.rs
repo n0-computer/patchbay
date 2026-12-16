@@ -20,11 +20,11 @@ use crate::{
     device::record_metric,
     event::{LabEventKind, RouterState},
     firewall::{Firewall, FirewallConfigBuilder},
-    lab::{Ipv6ProvisioningMode, LabInner, LinkCondition, LinkDirection},
+    lab::{Ipv6ProvisioningMode, LabInner, LinkCondition, LinkDirection, QdiscStats},
     nat::{ConntrackTimeouts, IpSupport, Nat, NatConfig, NatV6Mode},
     netlink::Netlink,
     nft::{
-        apply_firewall, apply_nat_for_router, apply_nat_v6, apply_or_remove_impair,
+        apply_firewall, apply_nat_for_router, apply_nat_v6, apply_or_remove_impair, qdisc_stats_in,
         remove_firewall, run_nft_in,
     },
     wiring::{self, setup_router_async, RouterSetupData},
@@ -652,6 +652,19 @@ impl Router {
             condition: impair,
         });
         Ok(())
+    }
+
+    /// Returns the counters of the qdiscs on this router's downlink bridge, the root first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the router has been removed.
+    pub async fn downlink_qdisc_stats(&self) -> Result<Vec<QdiscStats>> {
+        let bridge = self
+            .lab
+            .with_router(self.id, |r| r.downlink_bridge.clone())
+            .ok_or_else(|| anyhow!("router removed"))?;
+        qdisc_stats_in(&self.lab.netns, &self.ns, &bridge).await
     }
 
     /// Sets or removes the firewall on this router at runtime.

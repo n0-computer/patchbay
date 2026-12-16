@@ -8,7 +8,7 @@ use ipnet::{Ipv4Net, Ipv6Net};
 use crate::{
     core::{DeviceIfaceData, NodeId, Renewal},
     event::LabEventKind,
-    lab::{LabInner, LinkCondition, LinkDirection},
+    lab::{LabInner, LinkCondition, LinkDirection, QdiscStats},
 };
 
 /// Unified configuration for a device network interface.
@@ -354,6 +354,32 @@ impl Iface {
             ingress: self.ingress(),
         });
         Ok(())
+    }
+
+    /// Returns the counters of the qdiscs of `direction`, the root first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for [`LinkDirection::Both`], and for ingress on a
+    /// dummy interface.
+    pub async fn qdisc_stats(&self, direction: LinkDirection) -> Result<Vec<QdiscStats>> {
+        let (ns, ifname) = {
+            let inner = self.lab.core.lock().expect("poisoned");
+            let dev = inner
+                .device(self.device)
+                .ok_or_else(|| anyhow!("device removed"))?;
+            let iface = dev
+                .iface(&self.ifname)
+                .ok_or_else(|| anyhow!("interface '{}' removed", self.ifname))?;
+            match direction {
+                LinkDirection::Egress => (dev.ns.clone(), self.ifname.to_string()),
+                LinkDirection::Ingress => inner.gateway_veth(iface)?.ok_or_else(|| {
+                    anyhow!("dummy interface '{}' has no ingress qdisc", self.ifname)
+                })?,
+                LinkDirection::Both => bail!("qdisc stats need egress or ingress, not both"),
+            }
+        };
+        crate::nft::qdisc_stats_in(&self.lab.netns, &ns, &ifname).await
     }
 
     // ── Mutate: link state ──

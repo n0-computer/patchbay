@@ -1,0 +1,53 @@
+[
+  {
+    "kind": "netem",
+    "handle": "1:",
+    "root": true,
+    "refcnt": 23,
+    "options": {
+      "limit": 20,
+      "delay": {
+        "delay": 0.05,
+        "jitter": 0,
+        "correlation": 0
+      },
+      "loss-random": {
+        "loss": 0.05,
+        "correlation": 0
+      },
+      "seed": 5060801911968345596,
+      "ecn": false,
+      "gap": 0
+    },
+    "bytes": 0,
+    "packets": 0,
+    "drops": 180,
+    "overlimits": 0,
+    "requeues": 0,
+    "backlog": 3340,
+    "qlen": 20,
+    "delayed": 20,
+    "dropped": 11,
+    "corrupted": 0,
+    "duplicated": 0,
+    "reordered": 0,
+    "ecn_marked": 0
+  },
+  {
+    "kind": "tbf",
+    "handle": "10:",
+    "parent": "1:1",
+    "options": {
+      "rate": 12500,
+      "burst": 4096,
+      "lat": 20000
+    },
+    "bytes": 0,
+    "packets": 0,
+    "drops": 0,
+    "overlimits": 0,
+    "requeues": 0,
+    "backlog": 0,
+    "qlen": 0
+  }
+]
