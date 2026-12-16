@@ -37,6 +37,8 @@ topology = "..."
 
 Inline topology tables (`[[router]]`, `[device.*]`, `[region.*]`) can also
 appear directly in the sim file instead of referencing an external topology.
+A top-level `seed = n` in a sim or topology file seeds the lab as
+`Lab::builder().seed(n)` does. The sim's `seed` wins over the topology's.
 
 An optional `[matrix]` table generates multiple simulations from one file via
 Cartesian product expansion. See [`[matrix]`](#matrix) below.

@@ -649,6 +649,7 @@ impl Lab {
             Self::refuse_real_root()?;
         }
         let config = opts.config.take();
+        let seed = opts.seed.or(config.as_ref().and_then(|c| c.seed));
         let pid = std::process::id();
         let pid_tag = pid % 9999 + 1;
         let lab_seq = LAB_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -678,7 +679,7 @@ impl Lab {
             private_cidr_v6: net6(Ipv6Addr::new(0xfd10, 0, 0, 0, 0, 0, 0, 0), 48),
             public_cidr_v6: net6(Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0), 48),
             span: lab_span,
-            seed: opts.seed,
+            seed,
         })
         .context("failed to create DNS entries directory")?;
 

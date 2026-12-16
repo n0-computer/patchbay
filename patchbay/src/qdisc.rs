@@ -483,7 +483,7 @@ impl<'de> Deserialize<'de> for LinkCondition {
 }
 
 /// Serde helpers that accept both native types and string representations.
-mod coerce {
+pub(crate) mod coerce {
     use std::{fmt::Display, str::FromStr};
 
     use serde::{Deserialize, Deserializer};
@@ -513,7 +513,7 @@ mod coerce {
 
     /// Accepts a number, a string, or null, mapping null and the empty string
     /// to `None` so an unset knob stays unset.
-    pub(super) fn opt_or_string<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+    pub(crate) fn opt_or_string<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
     where
         D: Deserializer<'de>,
         T: Deserialize<'de> + FromStr,

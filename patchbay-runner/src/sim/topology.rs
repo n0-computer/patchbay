@@ -45,7 +45,9 @@ pub fn load_topology(sim: &SimFile, sim_path: &Path) -> Result<LabConfig> {
         };
         let text = std::fs::read_to_string(&chosen)
             .with_context(|| format!("read topology file {}", chosen.display()))?;
-        toml::from_str::<LabConfig>(&text).context("parse topology file")
+        let mut topo = toml::from_str::<LabConfig>(&text).context("parse topology file")?;
+        topo.seed = sim.topology.seed.or(topo.seed);
+        Ok(topo)
     } else {
         Ok(sim.topology.clone())
     }
@@ -99,6 +101,29 @@ gateway = "r1"
         let cfg = load_topology(&sim, &sim_file).expect("load topology");
         assert_eq!(cfg.router.len(), 1);
         assert!(cfg.device.contains_key("d1"));
+    }
+
+    #[test]
+    fn a_sim_seed_overrides_the_topology_seed() {
+        let root = std::env::temp_dir().join(format!(
+            "patchbay-topology-seed-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_nanos()
+        ));
+        let sim_file = write_temp_file(&root, "sims/sim.toml", "");
+        write_temp_file(&root, "topos/a.toml", "seed = 3\n");
+
+        let unseeded: SimFile = toml::from_str("[sim]\ntopology = 'a'\n").expect("parse sim");
+        let cfg = load_topology(&unseeded, &sim_file).expect("load topology");
+        assert_eq!(cfg.seed, Some(3));
+
+        let seeded: SimFile =
+            toml::from_str("seed = \"7\"\n[sim]\ntopology = 'a'\n").expect("parse sim");
+        let cfg = load_topology(&seeded, &sim_file).expect("load topology");
+        assert_eq!(cfg.seed, Some(7));
     }
 
     #[test]
