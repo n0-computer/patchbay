@@ -291,6 +291,7 @@ impl Device {
                 ra_default_enabled,
             )
         };
+        apply_or_remove_impair(&self.lab.netns, &ns, to, egress).await?;
         let to_owned = to.to_string();
         let primary_v6 =
             select_default_v6_gateway(provisioning, ra_default_enabled, gw_v6, gw_ll_v6);
@@ -310,7 +311,6 @@ impl Device {
             )
             .await?;
         }
-        apply_or_remove_impair(&self.lab.netns, &ns, to, egress).await?;
         self.lab
             .core
             .lock()
