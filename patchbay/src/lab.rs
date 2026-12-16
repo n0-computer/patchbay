@@ -543,12 +543,8 @@ impl LabBuilder {
 
     /// Seeds every netem of the lab whose condition has no seed of its own.
     ///
-    /// Each way of a link gets `seed` mixed with an FNV-1a hash of its node
-    /// name, interface name and direction, so the same topology draws the same
-    /// values in every run. A device interface's ingress is keyed by the
-    /// device and the interface, a router's downlink by the router and
-    /// `downlink`, and a region link's end by the region and its `vr-` veth.
-    /// A seeded condition fails to apply on kernels before 6.6.
+    /// Each netem gets a seed derived from `seed`, its node, its interface and
+    /// its direction, so the same topology draws the same values in every run.
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
         self

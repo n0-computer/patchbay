@@ -596,7 +596,7 @@ in link condition tables.
 | `latency_ms`   | u32    | 0       | One-way latency in milliseconds. |
 | `jitter_ms`    | u32    | 0       | Jitter in milliseconds (uniform ±jitter around latency). |
 | `reorder_pct`  | f32    | 0.0     | Packet reordering percentage. |
-| `in_order`     | bool   | false   | Keeps packets in order despite jitter, except for `reorder_pct`, by giving netem a 10 Gbit/s `rate`. |
+| `in_order`     | bool   | false   | Keeps packets in order despite jitter, except for `reorder_pct`. |
 | `duplicate_pct`| f32    | 0.0     | Packet duplication percentage. |
 | `corrupt_pct`  | f32    | 0.0     | Bit-error corruption percentage. |
 | `loss_burst_pkts` | u32 | unset | Mean loss-burst length in packets. Unset for independent loss; 2 or more for bursty (Gilbert-Elliott) loss at the same long-run `loss_pct`. |
@@ -623,8 +623,8 @@ impair = { latency_ms = 20, slots = { ms = 4.5, jitter_ms = 1.5, bytes = 15000 }
 `seed` makes loss, corruption, delay jitter and slot gaps drawn from `dist`
 repeatable: two links with the same seed and the same packets draw the same
 values. Uniform slot gaps stay random, since the kernel draws them outside the
-seeded generator. A seed fails to apply on kernels older than 6.6, which would
-ignore it. `Lab::builder().seed(n)` seeds every unseeded way of the lab.
+seeded generator. A seed fails to apply on kernels older than 6.6.
+`Lab::builder().seed(n)` seeds every unseeded condition of the lab.
 
 ---
 

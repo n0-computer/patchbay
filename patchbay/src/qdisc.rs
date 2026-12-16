@@ -88,9 +88,7 @@ pub struct LinkCondition {
     pub reorder_pct: f32,
     /// Keeps packets in order despite jitter, except for `reorder_pct`.
     ///
-    /// Jitter alone lets a packet overtake the ones ahead of it. With this
-    /// set, netem gets a 10 Gbit/s `rate`. A rate holds each packet until the
-    /// one ahead of it is sent, and adds about 1 us per packet.
+    /// Gives netem a 10 Gbit/s `rate`, which adds about 1 us per packet.
     pub in_order: bool,
     /// Packet duplication percentage, from 0.0 to 100.0.
     pub duplicate_pct: f32,
@@ -751,12 +749,10 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
 
 /// Applies netem impairment on `ifname`. Caller must already be in the target ns.
 ///
-/// A failed `tc` command leaves `ifname` without impairment.
-///
 /// # Errors
 ///
-/// Returns an error when the rate cap is `Some(0)`, which `tbf` cannot express,
-/// when the kernel does not keep the seed, or when a `tc` command fails.
+/// Returns an error if `tc` rejects the condition or the kernel ignores its
+/// seed. `ifname` is then left without impairment.
 pub(crate) async fn apply_impair(ifname: &str, cond: LinkCondition) -> Result<()> {
     cond.check()?;
     remove_qdisc(ifname).await;
