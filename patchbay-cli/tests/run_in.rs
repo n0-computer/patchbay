@@ -9,10 +9,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use nix::{
-    sys::signal::{killpg, Signal},
-    unistd::Pid,
-};
+use rustix::process::{kill_process_group, Pid, Signal};
 
 /// Kills an inspect session on drop.
 ///
@@ -23,7 +20,7 @@ struct Session(Child);
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = killpg(Pid::from_raw(self.0.id() as i32), Signal::SIGKILL);
+        let _ = kill_process_group(Pid::from_child(&self.0), Signal::KILL);
         let _ = self.0.wait();
     }
 }
