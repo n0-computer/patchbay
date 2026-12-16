@@ -247,6 +247,10 @@ impl Iface {
     ///
     /// For dummy interfaces, `Ingress` returns an error (no bridge-side
     /// veth). `Both` sets egress only and silently skips ingress.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `tc` rejects the condition.
     pub async fn set_condition(
         &self,
         condition: LinkCondition,
@@ -301,13 +305,13 @@ impl Iface {
 
         // Apply egress.
         if matches!(direction, LinkDirection::Egress | LinkDirection::Both) {
-            apply_or_remove_impair(&self.lab.netns, &dev_ns, &self.ifname, condition).await;
+            apply_or_remove_impair(&self.lab.netns, &dev_ns, &self.ifname, condition).await?;
         }
 
         // Apply ingress (skip silently for dummy + Both).
         if let Some((ref gw_ns, ref gw_ifname)) = gateway {
             if matches!(direction, LinkDirection::Ingress | LinkDirection::Both) {
-                apply_or_remove_impair(&self.lab.netns, gw_ns, gw_ifname, condition).await;
+                apply_or_remove_impair(&self.lab.netns, gw_ns, gw_ifname, condition).await?;
             }
         }
 

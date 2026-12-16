@@ -1614,6 +1614,11 @@ impl Lab {
     ///
     /// For per-interface directional control (egress vs ingress on a single
     /// device interface), use [`Iface::set_condition`](crate::Iface::set_condition) instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the nodes are not directly connected or `tc`
+    /// rejects the condition.
     pub async fn set_link_condition(
         &self,
         a: NodeId,
@@ -1622,7 +1627,7 @@ impl Lab {
     ) -> Result<()> {
         debug!(a = ?a, b = ?b, impair = ?impair, "lab: set_link_condition");
         let (ns, ifname) = self.inner.core.lock().unwrap().resolve_link_target(a, b)?;
-        apply_or_remove_impair(&self.inner.netns, &ns, &ifname, impair).await;
+        apply_or_remove_impair(&self.inner.netns, &ns, &ifname, impair).await?;
         Ok(())
     }
 

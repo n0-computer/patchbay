@@ -308,7 +308,7 @@ impl Device {
             )
             .await?;
         }
-        apply_or_remove_impair(&self.lab.netns, &ns, to, egress).await;
+        apply_or_remove_impair(&self.lab.netns, &ns, to, egress).await?;
         self.lab
             .core
             .lock()

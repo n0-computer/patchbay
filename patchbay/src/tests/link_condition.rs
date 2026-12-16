@@ -1302,3 +1302,42 @@ async fn distributions_and_slots_reach_the_netem() -> Result<()> {
     assert!(shown.contains("\"packets\":8"), "{shown}");
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+#[traced_test]
+async fn a_rejected_condition_is_an_error() -> Result<()> {
+    check_caps()?;
+    let lab = Lab::new().await?;
+    let isp = lab.add_router("isp1").build().await?;
+    let home = lab.add_router("home1").upstream(isp.id()).build().await?;
+    let dev = lab
+        .add_device("dev1")
+        .iface("eth0", home.id())
+        .build()
+        .await?;
+    let rejected = LinkCondition::new().slots(Slots::new(1.0).bytes(u32::MAX));
+    let eth0 = dev.iface("eth0").context("eth0")?;
+    assert!(eth0
+        .set_condition(rejected, LinkDirection::Egress)
+        .await
+        .is_err());
+    assert!(eth0
+        .set_condition(rejected, LinkDirection::Ingress)
+        .await
+        .is_err());
+    assert!(lab
+        .set_link_condition(home.id(), isp.id(), Some(rejected))
+        .await
+        .is_err());
+    assert!(home.set_downlink_condition(Some(rejected)).await.is_err());
+    assert!(lab
+        .add_device("dev2")
+        .iface(
+            "eth0",
+            IfaceConfig::routed(home.id()).condition(rejected, LinkDirection::Ingress),
+        )
+        .build()
+        .await
+        .is_err());
+    Ok(())
+}

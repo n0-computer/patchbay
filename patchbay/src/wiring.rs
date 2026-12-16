@@ -736,7 +736,7 @@ async fn wire_dummy_async(netns: &Arc<netns::NetnsManager>, build: &IfaceBuild) 
     })
     .await?;
     if let Some(cond) = build.egress {
-        apply_impair_in(netns, &build.dev_ns, &build.ifname, cond).await;
+        apply_impair_in(netns, &build.dev_ns, &build.ifname, cond).await?;
     }
     Ok(())
 }
@@ -820,11 +820,11 @@ pub(crate) async fn wire_iface_async(
     .await?;
 
     if let Some(cond) = dev.egress {
-        apply_impair_in(netns, &dev.dev_ns, &dev.ifname, cond).await;
+        apply_impair_in(netns, &dev.dev_ns, &dev.ifname, cond).await?;
     }
     if let Some(cond) = dev.ingress {
         let gw_ifname: Arc<str> = format!("v{}", dev.idx).into();
-        apply_impair_in(netns, &dev.gw_ns, &gw_ifname, cond).await;
+        apply_impair_in(netns, &dev.gw_ns, &gw_ifname, cond).await?;
     }
     if dev.start_down {
         nl_run(netns, &dev.dev_ns, {

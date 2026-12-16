@@ -630,7 +630,8 @@ impl Router {
     ///
     /// # Errors
     ///
-    /// Returns an error if the router has been removed.
+    /// Returns an error if the router has been removed or `tc` rejects the
+    /// condition.
     pub async fn set_downlink_condition(&self, impair: Option<LinkCondition>) -> Result<()> {
         let op = self
             .lab
@@ -642,7 +643,7 @@ impl Router {
             .lab
             .with_router(self.id, |r| r.downlink_bridge.clone())
             .ok_or_else(|| anyhow!("router removed"))?;
-        apply_or_remove_impair(&self.lab.netns, &self.ns, &bridge, impair).await;
+        apply_or_remove_impair(&self.lab.netns, &self.ns, &bridge, impair).await?;
         self.lab.emit(LabEventKind::DownlinkConditionChanged {
             router: self.name.to_string(),
             condition: impair,
