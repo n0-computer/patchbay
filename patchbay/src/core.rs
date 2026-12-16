@@ -851,6 +851,9 @@ impl NetworkCore {
     /// Call [`add_device_iface`] one or more times to attach interfaces, then
     /// optionally [`set_device_default_via`] to override the default route
     /// interface (first interface by default).
+    ///
+    /// [`add_device_iface`]: Self::add_device_iface
+    /// [`set_device_default_via`]: Self::set_device_default_via
     pub(crate) fn add_device(&mut self, name: &str) -> NodeId {
         let id = NodeId(self.alloc_id());
         let ns: Arc<str> = format!("lab{}-d{}", self.cfg.lab_id, id.0).into();
@@ -878,6 +881,8 @@ impl NetworkCore {
     /// called afterwards.
     ///
     /// Returns the allocated IP address.
+    ///
+    /// [`set_device_default_via`]: Self::set_device_default_via
     pub(crate) fn add_device_iface(
         &mut self,
         device: NodeId,

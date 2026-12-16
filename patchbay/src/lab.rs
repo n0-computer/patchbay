@@ -341,8 +341,8 @@ impl LabInner {
 /// - The final `state.json` is written with the test outcome
 ///   (`success`, `failed`, or `stopped`).
 ///
-/// [`Device`](crate::Device), [`Router`](crate::Router), and
-/// [`Iface`](crate::Iface) handles do not prevent shutdown. They
+/// [`Device`], [`Router`], and
+/// [`Iface`] handles do not prevent shutdown. They
 /// remain usable for reading cached data after the lab drops, but
 /// operations that require the namespace runtime will fail.
 ///
@@ -355,6 +355,8 @@ impl LabInner {
 /// [`Device::spawn_command`](crate::Device::spawn_command) get `SIGKILL`
 /// from the kernel when their namespace's sync worker exits, so they end
 /// with the lab. See that method for the cases the signal does not reach.
+///
+/// [`Iface`]: crate::Iface
 #[derive(Clone)]
 pub struct Lab {
     pub(crate) inner: Arc<LabDropGuard>,
