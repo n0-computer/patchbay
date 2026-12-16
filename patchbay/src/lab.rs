@@ -797,7 +797,7 @@ impl Lab {
 
     /// Returns the seed of the lab's netems, see [`LabBuilder::seed`].
     pub fn seed(&self) -> Option<u64> {
-        self.inner.core.lock().unwrap().cfg.seed
+        self.inner.core.lock().expect("poisoned").cfg.seed
     }
 
     /// Subscribe to the lab event stream.
@@ -1673,7 +1673,12 @@ impl Lab {
     ///
     /// Returns an error if the nodes are not directly connected.
     pub async fn link_qdisc_stats(&self, a: NodeId, b: NodeId) -> Result<Vec<QdiscStats>> {
-        let (_, ns, ifname) = self.inner.core.lock().unwrap().resolve_link_target(a, b)?;
+        let (_, ns, ifname) = self
+            .inner
+            .core
+            .lock()
+            .expect("poisoned")
+            .resolve_link_target(a, b)?;
         qdisc_stats_in(&self.inner.netns, &ns, &ifname).await
     }
 
