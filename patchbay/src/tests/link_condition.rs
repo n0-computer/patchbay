@@ -1451,7 +1451,6 @@ async fn a_lab_seed_seeds_every_netem_the_same_in_every_lab() -> Result<()> {
     let mut runs = Vec::new();
     for _ in 0..2 {
         let lab = Lab::builder().seed(7).build().await?;
-        assert_eq!(lab.seed(), Some(7));
         let isp = lab.add_router("isp").build().await?;
         let home = lab
             .add_router("home")

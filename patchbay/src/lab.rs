@@ -787,11 +787,6 @@ impl Lab {
         self.inner.core.lock().unwrap().cfg.prefix.to_string()
     }
 
-    /// Returns the seed of the lab's netems, see [`LabBuilder::seed`].
-    pub fn seed(&self) -> Option<u64> {
-        self.inner.core.lock().expect("poisoned").cfg.seed
-    }
-
     /// Subscribe to the lab event stream.
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<LabEvent> {
         self.inner.events_tx.subscribe()
