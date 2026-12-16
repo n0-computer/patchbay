@@ -223,7 +223,8 @@ impl Drop for LabInner {
 /// 2. Cancel all namespace workers (async and sync). Async worker
 ///    runtimes shut down, aborting all spawned tasks including user
 ///    tasks from `device.spawn()`. Sync workers exit after completing
-///    any in-flight `run_sync` closure.
+///    any in-flight `run_sync` closure, and the kernel sends `SIGKILL`
+///    to the commands they spawned.
 /// 3. Flush all registered writers via `FlushRegistry::flush_all()`.
 ///    This synchronously flushes events.jsonl and per-namespace tracing
 ///    logs (`.tracing.jsonl`, `.ansi`, `.events.jsonl`, `.metrics`).
@@ -351,9 +352,9 @@ impl LabInner {
 /// responsible for arranging termination (e.g. via a shared flag).
 ///
 /// Child processes spawned via
-/// [`Device::spawn_command`](crate::Device::spawn_command) are not
-/// killed. They continue running until they exit or the namespace is
-/// reclaimed by the kernel when all file descriptors to it close.
+/// [`Device::spawn_command`](crate::Device::spawn_command) get `SIGKILL`
+/// from the kernel when their namespace's sync worker exits, so they end
+/// with the lab. See that method for the cases the signal does not reach.
 #[derive(Clone)]
 pub struct Lab {
     pub(crate) inner: Arc<LabDropGuard>,
