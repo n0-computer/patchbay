@@ -70,7 +70,7 @@ fn parse_size(s: &str) -> Result<u64> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("install rustls crypto provider");
 
@@ -185,7 +185,11 @@ async fn serve_acme(
         .directory_lets_encrypt(true)
         .state();
 
-    let rustls_config = rustls::ServerConfig::builder()
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .context("no rustls crypto provider installed")?
+        .clone();
+    let rustls_config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_cert_resolver(state.resolver());
     let acceptor = state.axum_acceptor(Arc::new(rustls_config));
