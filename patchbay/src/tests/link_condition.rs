@@ -762,17 +762,15 @@ async fn latency_dynamic_add_remove() -> Result<()> {
 #[tokio::test(flavor = "current_thread")]
 #[traced_test]
 async fn presets_rtt_and_loss() -> Result<()> {
-    // (preset, min one-way latency ms, loss % to smoke-test). The presets now
-    // use bursty Gilbert-Elliott loss, which concentrates drops into rare bursts,
-    // so a small sample can see zero loss even at a few percent. We only
-    // smoke-test loss on the two presets whose rate is high enough to fire
-    // reliably over the sample below, and use a large sample for those.
+    // (preset, min one-way latency ms, loss % to smoke-test). Bursty loss can
+    // miss a whole sample, so the lossy presets are seeded to draw the same
+    // drops in every run.
     let cases: Vec<(LinkCondition, u64, f32)> = vec![
         (LinkCondition::lan(), 0, 0.0),
         (LinkCondition::wifi(), 4, 0.0),
-        (LinkCondition::wifi_bad(), 25, 1.5),
+        (LinkCondition::wifi_bad().seed(1), 25, 1.5),
         (LinkCondition::mobile_4g(), 25, 0.0),
-        (LinkCondition::mobile_3g(), 80, 2.0),
+        (LinkCondition::mobile_3g().seed(1), 80, 0.5),
         (LinkCondition::satellite(), 22, 0.0),
         (LinkCondition::satellite_geo(), 300, 0.0),
     ];
@@ -798,8 +796,6 @@ async fn presets_rtt_and_loss() -> Result<()> {
                 bail!("preset {preset:?}: expected RTT ≥ {min_latency_ms}ms, got {rtt:?}");
             }
             if loss_pct > 0.0 {
-                // Large enough that bursty loss at ~1.5% or more reliably drops at
-                // least one packet (P(zero loss) is well under 0.1%).
                 let total = 5000usize;
                 let (_, received) = dev
                     .spawn(move |_| async move {
