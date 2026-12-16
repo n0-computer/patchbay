@@ -85,10 +85,25 @@ pub struct LinkCondition {
     /// only from `loss_pct`; [`rtt_ms`](Self::rtt_ms) does that for you.
     pub buffer_ms: Option<u32>,
     /// Packet reordering percentage, from 0.0 to 100.0.
+    ///
+    /// Reordered packets skip the latency and go out at once, so this does
+    /// nothing without `latency_ms`. Set [`in_order`](Self::in_order) for an
+    /// exact reorder rate on a jittered link.
     pub reorder_pct: f32,
     /// Keeps packets in order despite jitter, except for `reorder_pct`.
     ///
-    /// Gives netem a 10 Gbit/s `rate`, which adds about 1 us per packet.
+    /// Gives netem a 100 Gbit/s rate so jittered packets leave in order. This
+    /// caps the link at 100 Gbit/s, and the cap also wins over a larger
+    /// `rate_kbit`. When packets arrive closer together than the jitter, each
+    /// waits behind the slowest one ahead of it, so the mean delay moves toward
+    /// `latency_ms + jitter_ms`. With `delay 10ms 5ms`, the measured mean rose
+    /// from 9.9 to 13.6 ms at 0.1 ms packet gaps and from 10.0 to 11.1 ms at
+    /// 2 ms gaps.
+    ///
+    /// With `reorder_pct`, exactly that share of packets is reordered: they
+    /// skip the latency and go out at once, while the rest stay in order. That
+    /// is the way to get a controlled reorder rate on a jittered link. Has no
+    /// effect without `jitter_ms`.
     pub in_order: bool,
     /// Packet duplication percentage, from 0.0 to 100.0.
     pub duplicate_pct: f32,
@@ -739,7 +754,7 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
         }
     }
     if limits.in_order && limits.jitter_ms > 0 {
-        args.extend(["rate".into(), "10gbit".into()]);
+        args.extend(["rate".into(), "100gbit".into()]);
     }
     if let Some(seed) = limits.seed {
         args.extend(["seed".into(), seed.to_string()]);
@@ -1126,7 +1141,7 @@ mod tests {
             .seed(7);
         assert_eq!(
             netem_args(&cond).join(" "),
-            "delay 10ms 2ms reorder 1.000% rate 10gbit seed 7"
+            "delay 10ms 2ms reorder 1.000% rate 100gbit seed 7"
         );
         let steady = LinkCondition::new().latency_ms(10).in_order(true);
         assert_eq!(netem_args(&steady).join(" "), "delay 10ms");

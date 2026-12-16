@@ -1419,7 +1419,7 @@ async fn in_order_reaches_the_netem() -> Result<()> {
             .output()?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     })?;
-    assert!(shown.contains("\"rate\":{\"rate\":1250000000"), "{shown}");
+    assert!(shown.contains("\"rate\":{\"rate\":12500000000"), "{shown}");
     assert!(shown.contains("\"kind\":\"tbf\""), "{shown}");
     Ok(())
 }

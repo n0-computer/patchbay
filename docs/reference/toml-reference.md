@@ -597,8 +597,8 @@ in link condition tables.
 | `loss_pct`     | f32    | 0.0     | Packet loss percentage (0.0–100.0). |
 | `latency_ms`   | u32    | 0       | One-way latency in milliseconds. |
 | `jitter_ms`    | u32    | 0       | Jitter in milliseconds (uniform ±jitter around latency). |
-| `reorder_pct`  | f32    | 0.0     | Packet reordering percentage. |
-| `in_order`     | bool   | false   | Keeps packets in order despite jitter, except for `reorder_pct`. |
+| `reorder_pct`  | f32    | 0.0     | Packet reordering percentage. Reordered packets skip the latency, so it does nothing without `latency_ms`. |
+| `in_order`     | bool   | false   | Keeps jittered packets in order, except for exactly `reorder_pct` of them, by giving netem a 100 Gbit/s rate. Caps the link at 100 Gbit/s and pushes the mean delay toward `latency_ms + jitter_ms` when packets arrive closer together than the jitter. No effect without `jitter_ms`. |
 | `duplicate_pct`| f32    | 0.0     | Packet duplication percentage. |
 | `corrupt_pct`  | f32    | 0.0     | Bit-error corruption percentage. |
 | `loss_burst_pkts` | u32 | unset | Mean loss-burst length in packets. Unset for independent loss; 2 or more for bursty (Gilbert-Elliott) loss at the same long-run `loss_pct`. |
