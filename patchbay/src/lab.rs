@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, debug_span};
 
-pub use crate::qdisc::{check_netem_seed, DelayDist, LinkCondition, QdiscStats, Slots};
+pub use crate::qdisc::{DelayDist, LinkCondition, QdiscStats, Slots};
 use crate::{
     config::LabConfig,
     core::{
@@ -549,7 +549,7 @@ impl LabBuilder {
     /// values in every run. A device interface's ingress is keyed by the
     /// device and the interface, a router's downlink by the router and
     /// `downlink`, and a region link's end by the region and its `vr-` veth.
-    /// [`build`](Self::build) fails on kernels before 6.6.
+    /// Applying a seeded condition fails on kernels before 6.6.
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
         self
@@ -652,9 +652,6 @@ impl Lab {
     async fn build(mut opts: LabBuilder) -> Result<Self> {
         if !opts.allow_real_root {
             Self::refuse_real_root()?;
-        }
-        if opts.seed.is_some() {
-            check_netem_seed()?;
         }
         let config = opts.config.take();
         let pid = std::process::id();

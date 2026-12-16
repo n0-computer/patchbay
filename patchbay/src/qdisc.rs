@@ -15,9 +15,6 @@ const DEFAULT_BUFFER_MS: u32 = 400;
 /// Mean burst length selected by [`LinkCondition::bursty_loss`].
 const DEFAULT_LOSS_BURST_PKTS: u32 = 5;
 
-/// The first kernel version with `TCA_NETEM_PRNG_SEED`.
-const NETEM_SEED_KERNEL: (u32, u32) = (6, 6);
-
 /// FNV-1a's offset basis.
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -409,21 +406,13 @@ impl LinkCondition {
         self
     }
 
-    /// Checks the parts of the condition `tc` cannot be asked about up front.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the rate cap is `Some(0)`, which `tbf` cannot
-    /// express, or when the kernel cannot apply the seed.
+    /// Checks that `tbf` can express the rate cap, which `Some(0)` is not.
     pub(crate) fn check(&self) -> Result<()> {
         if self.rate_kbit == Some(0) {
             bail!(
                 "link condition has a rate cap of 0 kbit/s, which tbf cannot express; \
                  leave rate_kbit unset (or call `uncapped()`) for an uncapped link"
             );
-        }
-        if self.seed.is_some() {
-            check_netem_seed()?;
         }
         Ok(())
     }
@@ -470,29 +459,15 @@ impl WaySeeds {
     }
 }
 
-/// Checks that the kernel applies netem seeds, as Linux 6.6 and later do.
-///
-/// # Errors
-///
-/// Returns an error if the kernel is older than 6.6.
-pub fn check_netem_seed() -> Result<()> {
-    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease")
-        .context("cannot read the kernel release")?;
-    let release = release.trim();
-    let version = kernel_version(release)
-        .with_context(|| format!("cannot parse the kernel release '{release}'"))?;
-    if version < NETEM_SEED_KERNEL {
-        bail!("kernel {release} ignores netem seeds, which need Linux 6.6 or later");
-    }
-    Ok(())
-}
-
-/// Returns the major and minor version of a kernel release such as `6.6.0-arch1`.
-fn kernel_version(release: &str) -> Option<(u32, u32)> {
-    let mut parts = release.split(['.', '-']);
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    Some((major, minor))
+/// Returns the seed of the root netem in the output of `tc -j qdisc show`.
+fn root_netem_seed(json: &[u8]) -> Result<Option<u64>> {
+    let shown: Vec<serde_json::Value> =
+        serde_json::from_slice(json).context("cannot parse tc's qdiscs")?;
+    let seed = shown
+        .iter()
+        .find(|q| q["root"] == true && q["kind"] == "netem")
+        .and_then(|q| q["options"]["seed"].as_u64());
+    Ok(seed)
 }
 
 impl<'de> Deserialize<'de> for LinkCondition {
@@ -795,7 +770,7 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
 /// # Errors
 ///
 /// Returns an error when the rate cap is `Some(0)`, which `tbf` cannot express,
-/// when the kernel cannot apply the seed, or when a `tc` command fails.
+/// when the kernel does not keep the seed, or when a `tc` command fails.
 pub(crate) async fn apply_impair(ifname: &str, cond: LinkCondition) -> Result<()> {
     cond.check()?;
     remove_qdisc(ifname).await;
@@ -810,6 +785,16 @@ pub(crate) async fn apply_impair(ifname: &str, cond: LinkCondition) -> Result<()
 async fn add_impair(ifname: &str, cond: LinkCondition) -> Result<()> {
     let qdisc = Qdisc::new(ifname);
     qdisc.add_netem_root(cond).await?;
+    if let Some(seed) = cond.seed {
+        // Kernels before 6.6 accept a seed without applying it, and only
+        // kernels applying it dump it back.
+        let mut cmd = Command::new("tc");
+        cmd.args(["-j", "qdisc", "show", "dev", ifname]);
+        let shown = tc_output(cmd, "tc qdisc show").await?;
+        if root_netem_seed(&shown)? != Some(seed) {
+            bail!("the kernel ignores netem seeds, which need Linux 6.6 or later");
+        }
+    }
     if let Some(rate_kbit) = cond.rate_kbit {
         qdisc.add_tbf(rate_kbit, cond.buffer_ms).await?;
     }
@@ -1180,13 +1165,15 @@ mod tests {
     }
 
     #[test]
-    fn kernel_version_reads_major_and_minor() {
-        assert_eq!(kernel_version("6.6.0-arch1-1"), Some((6, 6)));
-        assert_eq!(kernel_version("5.15.0-91-generic"), Some((5, 15)));
-        assert_eq!(kernel_version("7.3"), Some((7, 3)));
-        assert_eq!(kernel_version("6-rc1"), None);
-        assert!(kernel_version("5.15.0").is_some_and(|v| v < NETEM_SEED_KERNEL));
-        assert!(kernel_version("6.6.0").is_some_and(|v| v >= NETEM_SEED_KERNEL));
+    fn root_netem_seed_reads_the_dumped_seed() -> Result<()> {
+        let seeded = br#"[{"kind":"netem","handle":"1:","root":true,"refcnt":2,
+            "options":{"limit":1000,"seed":7,"ecn":false,"gap":0}},
+            {"kind":"tbf","handle":"10:","parent":"1:1","options":{}}]"#;
+        assert_eq!(root_netem_seed(seeded)?, Some(7));
+        let unseeded = br#"[{"kind":"netem","handle":"1:","root":true,
+            "options":{"limit":1000,"ecn":false,"gap":0}}]"#;
+        assert_eq!(root_netem_seed(unseeded)?, None);
+        Ok(())
     }
 
     #[test]
