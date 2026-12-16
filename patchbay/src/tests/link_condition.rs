@@ -1446,7 +1446,7 @@ fn netem_seeds(dev: Option<&str>) -> Result<Vec<u64>> {
 
 #[tokio::test(flavor = "current_thread")]
 #[traced_test]
-async fn a_lab_seed_seeds_every_way_the_same_in_every_lab() -> Result<()> {
+async fn a_lab_seed_seeds_every_netem_the_same_in_every_lab() -> Result<()> {
     check_caps()?;
     let mut runs = Vec::new();
     for _ in 0..2 {

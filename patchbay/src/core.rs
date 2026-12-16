@@ -14,7 +14,7 @@ use ipnet::{Ipv4Net, Ipv6Net};
 
 use crate::{
     nft::nptv6_wan_prefix,
-    qdisc::{Way, WaySeeds},
+    qdisc::LinkSeeds,
     wiring::{add_host, link_local_from_seed, seed2, seed3},
     Firewall, IpSupport, Ipv6ProvisioningMode, LinkCondition, NatConfig, NatV6Mode,
 };
@@ -405,18 +405,7 @@ pub(crate) struct IfaceBuild {
     pub(crate) ifname: Arc<str>,
     pub(crate) is_default: bool,
     pub(crate) idx: u64,
-    pub(crate) seeds: WaySeeds,
-}
-
-impl IfaceBuild {
-    /// Returns the condition of `way`, seeded from the lab's seed if it has no seed.
-    pub(crate) fn condition(&self, way: Way) -> Option<LinkCondition> {
-        let condition = match way {
-            Way::Egress => self.egress,
-            Way::Ingress => self.ingress,
-        }?;
-        Some(self.seeds.seed(condition, &self.ifname, way))
-    }
+    pub(crate) seeds: LinkSeeds,
 }
 
 /// Per-device DNS host entries for `/etc/hosts` overlay.
@@ -704,9 +693,9 @@ impl NetworkCore {
         self.switches.get(&id)
     }
 
-    /// Returns the seeds of the ways of `node`'s links, derived from the lab's seed.
-    pub(crate) fn way_seeds(&self, node: &Arc<str>) -> WaySeeds {
-        WaySeeds::new(self.cfg.seed, node.clone())
+    /// Returns the seeds of `node`'s link conditions, derived from the lab's seed.
+    pub(crate) fn link_seeds(&self, node: &Arc<str>) -> LinkSeeds {
+        LinkSeeds::new(self.cfg.seed, node.clone())
     }
 
     /// Returns the gateway router namespace and the name of the router-side
@@ -1077,7 +1066,7 @@ impl NetworkCore {
             ifname: ifname.into(),
             is_default: false,
             idx: iface.idx,
-            seeds: self.way_seeds(&dev.name),
+            seeds: self.link_seeds(&dev.name),
         };
         Ok(AddIfaceSetup {
             iface_build,
@@ -1156,7 +1145,7 @@ impl NetworkCore {
             ifname: ifname.into(),
             is_default,
             idx: old_idx,
-            seeds: self.way_seeds(&dev.name),
+            seeds: self.link_seeds(&dev.name),
         };
         Ok(ReplugIfaceSetup {
             iface_build,

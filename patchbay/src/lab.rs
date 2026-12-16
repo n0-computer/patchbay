@@ -29,8 +29,7 @@ use crate::{
     event::{LabEvent, LabEventKind},
     iface::IfaceConfig,
     netlink::Netlink,
-    nft::{apply_or_remove_impair, qdisc_stats_in},
-    qdisc::Way,
+    nft::{apply_impair_in, apply_or_remove_impair, qdisc_stats_in},
     router::{Router, RouterBuilder},
     wiring::{self, setup_root_ns_async, setup_router_async, RouterSetupData},
 };
@@ -1381,20 +1380,12 @@ impl Lab {
             }
             let (seeds_a, seeds_b) = {
                 let core = self.inner.core.lock().expect("poisoned");
-                (core.way_seeds(&a.name), core.way_seeds(&b.name))
+                (core.link_seeds(&a.name), core.link_seeds(&b.name))
             };
-            let veth_a4 = veth_a.clone();
-            let limits_a = seeds_a.seed(limits, &veth_a, Way::Egress);
-            let limits = seeds_b.seed(limits, &veth_b, Way::Egress);
-            let rt_a = netns.rt_handle_for(&s.a.ns)?;
-            rt_a.spawn(async move { crate::qdisc::apply_impair(&veth_a4, limits_a).await })
-                .await
-                .context("tc impair task panicked")??;
-            let veth_b4 = veth_b.clone();
-            let rt_b = netns.rt_handle_for(&s.b.ns)?;
-            rt_b.spawn(async move { crate::qdisc::apply_impair(&veth_b4, limits).await })
-                .await
-                .context("tc impair task panicked")??;
+            let limits_a = seeds_a.seed_condition(limits, &veth_a, LinkDirection::Egress);
+            let limits_b = seeds_b.seed_condition(limits, &veth_b, LinkDirection::Egress);
+            apply_impair_in(netns, &s.a.ns, &veth_a, limits_a).await?;
+            apply_impair_in(netns, &s.b.ns, &veth_b, limits_b).await?;
         }
 
         Ok(())
@@ -1655,9 +1646,9 @@ impl Lab {
         let (seeds, ns, ifname) = {
             let inner = self.inner.core.lock().expect("poisoned");
             let (node, ns, ifname) = inner.resolve_link_target(a, b)?;
-            (inner.way_seeds(&node), ns, ifname)
+            (inner.link_seeds(&node), ns, ifname)
         };
-        let impair = impair.map(|c| seeds.seed(c, &ifname, Way::Egress));
+        let impair = impair.map(|c| seeds.seed_condition(c, &ifname, LinkDirection::Egress));
         apply_or_remove_impair(&self.inner.netns, &ns, &ifname, impair).await?;
         Ok(())
     }

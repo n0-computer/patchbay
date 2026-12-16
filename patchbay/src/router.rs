@@ -20,14 +20,13 @@ use crate::{
     device::record_metric,
     event::{LabEventKind, RouterState},
     firewall::{Firewall, FirewallConfigBuilder},
-    lab::{Ipv6ProvisioningMode, LabInner, LinkCondition, QdiscStats},
+    lab::{Ipv6ProvisioningMode, LabInner, LinkCondition, LinkDirection, QdiscStats},
     nat::{ConntrackTimeouts, IpSupport, Nat, NatConfig, NatV6Mode},
     netlink::Netlink,
     nft::{
         apply_firewall, apply_nat_for_router, apply_nat_v6, apply_or_remove_impair, qdisc_stats_in,
         remove_firewall, run_nft_in,
     },
-    qdisc::Way,
     wiring::{self, setup_router_async, RouterSetupData},
 };
 
@@ -649,8 +648,9 @@ impl Router {
             .core
             .lock()
             .expect("poisoned")
-            .way_seeds(&self.name);
-        let seeded = impair.map(|c| seeds.seed(c, "downlink", Way::Egress));
+            .link_seeds(&self.name);
+        // The bridge's name differs between labs, so the seed uses a fixed name.
+        let seeded = impair.map(|c| seeds.seed_condition(c, "downlink", LinkDirection::Egress));
         apply_or_remove_impair(&self.lab.netns, &self.ns, &bridge, seeded).await?;
         self.lab.emit(LabEventKind::DownlinkConditionChanged {
             router: self.name.to_string(),

@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use crate::wiring::seed2;
+use crate::{lab::LinkDirection, wiring::seed2};
 
 /// Max retries for transient EAGAIN (os error 11) when spawning `tc` commands.
 const SPAWN_RETRIES: u32 = 3;
@@ -418,58 +418,6 @@ impl LinkCondition {
     }
 }
 
-/// A single way of a link, the traffic leaving or entering an interface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Way {
-    /// Traffic leaving the interface.
-    Egress,
-    /// Traffic entering the interface, impaired on its peer.
-    Ingress,
-}
-
-/// The lab's seed and the node whose ways it seeds.
-#[derive(Clone, Debug)]
-pub(crate) struct WaySeeds {
-    lab_seed: Option<u64>,
-    node: Arc<str>,
-}
-
-impl WaySeeds {
-    /// Creates the way seeds of `node`.
-    pub(crate) fn new(lab_seed: Option<u64>, node: Arc<str>) -> Self {
-        Self { lab_seed, node }
-    }
-
-    /// Seeds an unseeded condition with the seed of `way` on `ifname`.
-    pub(crate) fn seed(&self, condition: LinkCondition, ifname: &str, way: Way) -> LinkCondition {
-        let Some(lab_seed) = self.lab_seed.filter(|_| condition.seed.is_none()) else {
-            return condition;
-        };
-        let way = match way {
-            Way::Egress => "egress",
-            Way::Ingress => "ingress",
-        };
-        let hash = [&*self.node, ifname, way]
-            .join("\0")
-            .bytes()
-            .fold(FNV_OFFSET, |hash, byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
-            });
-        condition.seed(seed2(lab_seed, hash))
-    }
-}
-
-/// Returns the seed of the root netem in the output of `tc -j qdisc show`.
-fn root_netem_seed(json: &[u8]) -> Result<Option<u64>> {
-    let shown: Vec<serde_json::Value> =
-        serde_json::from_slice(json).context("cannot parse tc's qdiscs")?;
-    let seed = shown
-        .iter()
-        .find(|q| q["root"] == true && q["kind"] == "netem")
-        .and_then(|q| q["options"]["seed"].as_u64());
-    Ok(seed)
-}
-
 impl<'de> Deserialize<'de> for LinkCondition {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -681,6 +629,44 @@ impl DelayDist {
     }
 }
 
+/// The lab's seed and the node whose link conditions it seeds.
+#[derive(Clone, Debug)]
+pub(crate) struct LinkSeeds {
+    lab_seed: Option<u64>,
+    node: Arc<str>,
+}
+
+impl LinkSeeds {
+    /// Creates the link seeds of `node`.
+    pub(crate) fn new(lab_seed: Option<u64>, node: Arc<str>) -> Self {
+        Self { lab_seed, node }
+    }
+
+    /// Seeds an unseeded condition for `direction` on `ifname`.
+    pub(crate) fn seed_condition(
+        &self,
+        condition: LinkCondition,
+        ifname: &str,
+        direction: LinkDirection,
+    ) -> LinkCondition {
+        let Some(lab_seed) = self.lab_seed.filter(|_| condition.seed.is_none()) else {
+            return condition;
+        };
+        let direction = match direction {
+            LinkDirection::Egress => "egress",
+            LinkDirection::Ingress => "ingress",
+            LinkDirection::Both => "both",
+        };
+        let hash = [&*self.node, ifname, direction]
+            .join("\0")
+            .bytes()
+            .fold(FNV_OFFSET, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+            });
+        condition.seed(seed2(lab_seed, hash))
+    }
+}
+
 /// Formats milliseconds for `tc` in microseconds, keeping fractions.
 fn us(ms: f32) -> String {
     format!("{}us", (f64::from(ms) * 1000.0).round().max(0.0))
@@ -799,6 +785,17 @@ async fn add_impair(ifname: &str, cond: LinkCondition) -> Result<()> {
         qdisc.add_tbf(rate_kbit, cond.buffer_ms).await?;
     }
     Ok(())
+}
+
+/// Returns the seed of the root netem in the output of `tc -j qdisc show`.
+fn root_netem_seed(json: &[u8]) -> Result<Option<u64>> {
+    let shown: Vec<serde_json::Value> =
+        serde_json::from_slice(json).context("cannot parse tc's qdiscs")?;
+    let seed = shown
+        .iter()
+        .find(|q| q["root"] == true && q["kind"] == "netem")
+        .and_then(|q| q["options"]["seed"].as_u64());
+    Ok(seed)
 }
 
 /// Counters of a single qdisc, as `tc -s qdisc show` prints them.
@@ -1143,29 +1140,32 @@ mod tests {
     }
 
     #[test]
-    fn way_seeds_differ_per_way_and_keep_a_condition_seed() {
-        let seeded = |lab_seed, node: &str, ifname, way| {
-            WaySeeds::new(lab_seed, node.into())
-                .seed(LinkCondition::new(), ifname, way)
+    fn link_seeds_keep_a_condition_seed_and_differ_per_direction() {
+        let seeded = |lab_seed, node: &str, ifname, direction| {
+            LinkSeeds::new(lab_seed, node.into())
+                .seed_condition(LinkCondition::new(), ifname, direction)
                 .seed
         };
-        let up = seeded(Some(7), "client", "eth0", Way::Egress);
-        assert_eq!(up, seeded(Some(7), "client", "eth0", Way::Egress));
-        assert_ne!(up, seeded(Some(7), "client", "eth0", Way::Ingress));
-        assert_ne!(up, seeded(Some(7), "client", "eth1", Way::Egress));
-        assert_ne!(up, seeded(Some(7), "server", "eth0", Way::Egress));
-        assert_ne!(up, seeded(Some(8), "client", "eth0", Way::Egress));
-        assert_eq!(seeded(None, "client", "eth0", Way::Egress), None);
-        let own = WaySeeds::new(Some(7), "client".into()).seed(
+        let up = seeded(Some(7), "client", "eth0", LinkDirection::Egress);
+        assert_eq!(up, seeded(Some(7), "client", "eth0", LinkDirection::Egress));
+        assert_ne!(
+            up,
+            seeded(Some(7), "client", "eth0", LinkDirection::Ingress)
+        );
+        assert_ne!(up, seeded(Some(7), "client", "eth1", LinkDirection::Egress));
+        assert_ne!(up, seeded(Some(7), "server", "eth0", LinkDirection::Egress));
+        assert_ne!(up, seeded(Some(8), "client", "eth0", LinkDirection::Egress));
+        assert_eq!(seeded(None, "client", "eth0", LinkDirection::Egress), None);
+        let own = LinkSeeds::new(Some(7), "client".into()).seed_condition(
             LinkCondition::new().seed(1),
             "eth0",
-            Way::Egress,
+            LinkDirection::Egress,
         );
         assert_eq!(own.seed, Some(1));
     }
 
     #[test]
-    fn root_netem_seed_reads_the_dumped_seed() -> Result<()> {
+    fn root_netem_seed_reads_the_seed_tc_shows() -> Result<()> {
         let seeded = br#"[{"kind":"netem","handle":"1:","root":true,"refcnt":2,
             "options":{"limit":1000,"seed":7,"ecn":false,"gap":0}},
             {"kind":"tbf","handle":"10:","parent":"1:1","options":{}}]"#;

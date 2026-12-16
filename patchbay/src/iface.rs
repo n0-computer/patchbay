@@ -9,7 +9,6 @@ use crate::{
     core::{DeviceIfaceData, NodeId, Renewal},
     event::LabEventKind,
     lab::{LabInner, LinkCondition, LinkDirection, QdiscStats},
-    qdisc::Way,
 };
 
 /// Unified configuration for a device network interface.
@@ -251,8 +250,8 @@ impl Iface {
     ///
     /// # Errors
     ///
-    /// Returns an error if `tc` rejects the condition. Each way `tc` rejected
-    /// is then left, and reported, without a condition.
+    /// Returns an error if `tc` rejects the condition. Each direction `tc`
+    /// rejected is then left without a condition.
     pub async fn set_condition(
         &self,
         condition: LinkCondition,
@@ -305,18 +304,22 @@ impl Iface {
                 dev.ns.clone(),
                 inner.gateway_veth(iface)?,
                 op,
-                inner.way_seeds(&dev.name),
+                inner.link_seeds(&dev.name),
             )
         };
-        let seeded = |way| condition.map(|c| seeds.seed(c, &self.ifname, way));
-        let (egress, ingress) = (seeded(Way::Egress), seeded(Way::Ingress));
-        for cond in [egress, ingress].into_iter().flatten() {
+        if let Some(cond) = &condition {
             cond.check()?;
         }
+        let seeded =
+            |direction| condition.map(|c| seeds.seed_condition(c, &self.ifname, direction));
+        let (egress, ingress) = (
+            seeded(LinkDirection::Egress),
+            seeded(LinkDirection::Ingress),
+        );
         let _guard = op.lock().await;
 
-        // A way is stored as `Some(None)` once touched, since a failed apply
-        // leaves it unimpaired.
+        // A direction is stored as `Some(None)` once touched, since a failed
+        // apply leaves it unimpaired.
         let mut stored_egress = None;
         let mut stored_ingress = None;
         let applied = async {
@@ -357,10 +360,10 @@ impl Iface {
             iface: self.ifname.to_string(),
             egress: self
                 .egress()
-                .map(|c| seeds.seed(c, &self.ifname, Way::Egress)),
+                .map(|c| seeds.seed_condition(c, &self.ifname, LinkDirection::Egress)),
             ingress: self
                 .ingress()
-                .map(|c| seeds.seed(c, &self.ifname, Way::Ingress)),
+                .map(|c| seeds.seed_condition(c, &self.ifname, LinkDirection::Ingress)),
         });
         applied
     }
