@@ -354,8 +354,12 @@ impl Iface {
         self.lab.emit(LabEventKind::LinkConditionChanged {
             device: self.device_name(),
             iface: self.ifname.to_string(),
-            egress: self.egress(),
-            ingress: self.ingress(),
+            egress: self
+                .egress()
+                .map(|c| seeds.seed(c, &self.ifname, Way::Egress)),
+            ingress: self
+                .ingress()
+                .map(|c| seeds.seed(c, &self.ifname, Way::Ingress)),
         });
         applied
     }

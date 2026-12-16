@@ -1490,6 +1490,33 @@ async fn a_lab_seed_seeds_every_way_the_same_in_every_lab() -> Result<()> {
 
 #[tokio::test(flavor = "current_thread")]
 #[traced_test]
+async fn a_condition_event_carries_the_applied_seed() -> Result<()> {
+    check_caps()?;
+    let lab = Lab::builder().seed(7).build().await?;
+    let home = lab.add_router("home").build().await?;
+    let dev = lab
+        .add_device("dev")
+        .iface("eth0", home.id())
+        .build()
+        .await?;
+    let mut events = lab.subscribe();
+    dev.iface("eth0")
+        .context("eth0")?
+        .set_condition(LinkCondition::wifi(), LinkDirection::Egress)
+        .await?;
+    let applied = dev.run_sync(|| netem_seeds(Some("eth0")))?;
+    assert_eq!(applied.len(), 1);
+    loop {
+        if let LabEventKind::LinkConditionChanged { egress, .. } = events.recv().await?.kind {
+            assert_eq!(egress.and_then(|c| c.seed), applied.first().copied());
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[traced_test]
 async fn qdisc_stats_count_each_way() -> Result<()> {
     check_caps()?;
     let lab = Lab::new().await?;

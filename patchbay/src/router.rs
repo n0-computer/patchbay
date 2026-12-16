@@ -654,7 +654,7 @@ impl Router {
         apply_or_remove_impair(&self.lab.netns, &self.ns, &bridge, seeded).await?;
         self.lab.emit(LabEventKind::DownlinkConditionChanged {
             router: self.name.to_string(),
-            condition: impair,
+            condition: seeded,
         });
         Ok(())
     }
