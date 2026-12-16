@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, debug_span};
 
-pub use crate::qdisc::{DelayDist, LinkCondition, Slots};
+pub use crate::qdisc::{DelayDist, LinkCondition, QdiscStats, Slots};
 use crate::{
     config::LabConfig,
     core::{
@@ -29,7 +29,7 @@ use crate::{
     event::{LabEvent, LabEventKind},
     iface::IfaceConfig,
     netlink::Netlink,
-    nft::apply_or_remove_impair,
+    nft::{apply_impair_in, apply_or_remove_impair, qdisc_stats_in},
     router::{Router, RouterBuilder},
     wiring::{self, setup_root_ns_async, setup_router_async, RouterSetupData},
 };
@@ -389,6 +389,7 @@ pub struct LabBuilder {
     ipv6_provisioning_mode: Ipv6ProvisioningMode,
     allow_real_root: bool,
     config: Option<LabConfig>,
+    seed: Option<u64>,
 }
 
 /// Where the lab writes event logs and state files.
@@ -540,6 +541,15 @@ impl LabBuilder {
         self
     }
 
+    /// Seeds every netem of the lab whose condition has no seed of its own.
+    ///
+    /// Each netem gets a seed derived from `seed`, its node, its interface and
+    /// its direction, so the same topology draws the same values in every run.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
     /// Applies a deployment profile that sets both DAD and v6 provisioning mode.
     pub fn ipv6_profile(mut self, profile: Ipv6Profile) -> Self {
         let (dad, provisioning) = profile.modes();
@@ -639,6 +649,7 @@ impl Lab {
             Self::refuse_real_root()?;
         }
         let config = opts.config.take();
+        let seed = opts.seed.or(config.as_ref().and_then(|c| c.seed));
         let pid = std::process::id();
         let pid_tag = pid % 9999 + 1;
         let lab_seq = LAB_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -668,6 +679,7 @@ impl Lab {
             private_cidr_v6: net6(Ipv6Addr::new(0xfd10, 0, 0, 0, 0, 0, 0, 0), 48),
             public_cidr_v6: net6(Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0), 48),
             span: lab_span,
+            seed,
         })
         .context("failed to create DNS entries directory")?;
 
@@ -1358,17 +1370,14 @@ impl Lab {
             if link.rate_mbit > 0 {
                 limits = limits.rate_mbit(link.rate_mbit);
             }
-            let veth_a4 = veth_a.clone();
-            let limits_a = limits;
-            let rt_a = netns.rt_handle_for(&s.a.ns)?;
-            rt_a.spawn(async move { crate::qdisc::apply_impair(&veth_a4, limits_a).await })
-                .await
-                .context("tc impair task panicked")??;
-            let veth_b4 = veth_b.clone();
-            let rt_b = netns.rt_handle_for(&s.b.ns)?;
-            rt_b.spawn(async move { crate::qdisc::apply_impair(&veth_b4, limits).await })
-                .await
-                .context("tc impair task panicked")??;
+            let (seeds_a, seeds_b) = {
+                let core = self.inner.core.lock().expect("poisoned");
+                (core.link_seeds(&a.name), core.link_seeds(&b.name))
+            };
+            let limits_a = seeds_a.seed_condition(limits, &veth_a, LinkDirection::Egress);
+            let limits_b = seeds_b.seed_condition(limits, &veth_b, LinkDirection::Egress);
+            apply_impair_in(netns, &s.a.ns, &veth_a, limits_a).await?;
+            apply_impair_in(netns, &s.b.ns, &veth_b, limits_b).await?;
         }
 
         Ok(())
@@ -1614,6 +1623,11 @@ impl Lab {
     ///
     /// For per-interface directional control (egress vs ingress on a single
     /// device interface), use [`Iface::set_condition`](crate::Iface::set_condition) instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the nodes are not directly connected or `tc`
+    /// rejects the condition.
     pub async fn set_link_condition(
         &self,
         a: NodeId,
@@ -1621,9 +1635,31 @@ impl Lab {
         impair: Option<LinkCondition>,
     ) -> Result<()> {
         debug!(a = ?a, b = ?b, impair = ?impair, "lab: set_link_condition");
-        let (ns, ifname) = self.inner.core.lock().unwrap().resolve_link_target(a, b)?;
-        apply_or_remove_impair(&self.inner.netns, &ns, &ifname, impair).await;
+        let (seeds, ns, ifname) = {
+            let inner = self.inner.core.lock().expect("poisoned");
+            let (node, ns, ifname) = inner.resolve_link_target(a, b)?;
+            (inner.link_seeds(&node), ns, ifname)
+        };
+        let impair = impair.map(|c| seeds.seed_condition(c, &ifname, LinkDirection::Egress));
+        apply_or_remove_impair(&self.inner.netns, &ns, &ifname, impair).await?;
         Ok(())
+    }
+
+    /// Returns the counters of the qdiscs on the link between `a` and `b`, the root first.
+    ///
+    /// These are the qdiscs [`set_link_condition`](Self::set_link_condition) sets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the nodes are not directly connected.
+    pub async fn link_qdisc_stats(&self, a: NodeId, b: NodeId) -> Result<Vec<QdiscStats>> {
+        let (_, ns, ifname) = self
+            .inner
+            .core
+            .lock()
+            .expect("poisoned")
+            .resolve_link_target(a, b)?;
+        qdisc_stats_in(&self.inner.netns, &ns, &ifname).await
     }
 
     // ── Lookup helpers ───────────────────────────────────────────────────

@@ -1,6 +1,10 @@
+use std::sync::Arc;
+
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
+
+use crate::{lab::LinkDirection, wiring::seed2};
 
 /// Max retries for transient EAGAIN (os error 11) when spawning `tc` commands.
 const SPAWN_RETRIES: u32 = 3;
@@ -10,6 +14,12 @@ const DEFAULT_BUFFER_MS: u32 = 400;
 
 /// Mean burst length selected by [`LinkCondition::bursty_loss`].
 const DEFAULT_LOSS_BURST_PKTS: u32 = 5;
+
+/// FNV-1a's offset basis.
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a's prime.
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
 /// Link impairment profile, applied with `tc netem` and, when a rate cap is
 /// set, `tc tbf`.
@@ -75,7 +85,26 @@ pub struct LinkCondition {
     /// only from `loss_pct`; [`rtt_ms`](Self::rtt_ms) does that for you.
     pub buffer_ms: Option<u32>,
     /// Packet reordering percentage, from 0.0 to 100.0.
+    ///
+    /// Reordered packets skip the latency and go out at once, so this does
+    /// nothing without `latency_ms`. Set [`in_order`](Self::in_order) for an
+    /// exact reorder rate on a jittered link.
     pub reorder_pct: f32,
+    /// Keeps packets in order despite jitter, except for `reorder_pct`.
+    ///
+    /// Gives netem a 100 Gbit/s rate so jittered packets leave in order. This
+    /// caps the link at 100 Gbit/s, and the cap also wins over a larger
+    /// `rate_kbit`. When packets arrive closer together than the jitter, each
+    /// waits behind the slowest one ahead of it, so the mean delay moves toward
+    /// `latency_ms + jitter_ms`. With `delay 10ms 5ms`, the measured mean rose
+    /// from 9.9 to 13.6 ms at 0.1 ms packet gaps and from 10.0 to 11.1 ms at
+    /// 2 ms gaps.
+    ///
+    /// With `reorder_pct`, exactly that share of packets is reordered: they
+    /// skip the latency and go out at once, while the rest stay in order. That
+    /// is the way to get a controlled reorder rate on a jittered link. Has no
+    /// effect without `jitter_ms`.
+    pub in_order: bool,
     /// Packet duplication percentage, from 0.0 to 100.0.
     pub duplicate_pct: f32,
     /// Bit-error corruption percentage, from 0.0 to 100.0.
@@ -89,8 +118,8 @@ pub struct LinkCondition {
     /// Two links with the same seed and the same packets draw the same loss,
     /// corruption, delay jitter and slot gaps drawn from [`Slots::dist`].
     /// Uniform slot gaps, without a distribution, stay random because the
-    /// kernel draws them outside the seeded generator. Kernels older than 6.6
-    /// lack `TCA_NETEM_PRNG_SEED` and ignore the seed.
+    /// kernel draws them outside the seeded generator. Applying a seed fails
+    /// on kernels before 6.6, since they lack `TCA_NETEM_PRNG_SEED`.
     pub seed: Option<u64>,
     /// Human-readable name, set by the preset constructors.
     ///
@@ -114,6 +143,7 @@ impl LinkCondition {
             loss_burst_pkts: None,
             buffer_ms: None,
             reorder_pct: 0.0,
+            in_order: false,
             duplicate_pct: 0.0,
             corrupt_pct: 0.0,
             jitter_dist: None,
@@ -347,6 +377,12 @@ impl LinkCondition {
         self
     }
 
+    /// Keeps packets in order despite jitter, except for `reorder_pct`.
+    pub const fn in_order(mut self, in_order: bool) -> Self {
+        self.in_order = in_order;
+        self
+    }
+
     /// Sets the packet duplication percentage.
     pub const fn duplicate_pct(mut self, pct: f32) -> Self {
         self.duplicate_pct = pct;
@@ -382,6 +418,17 @@ impl LinkCondition {
         self.label = Some(label);
         self
     }
+
+    /// Returns an error for a rate cap of `Some(0)`, since `tbf` cannot express it.
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.rate_kbit == Some(0) {
+            bail!(
+                "link condition has a rate cap of 0 kbit/s, which tbf cannot express; \
+                 leave rate_kbit unset (or call `uncapped()`) for an uncapped link"
+            );
+        }
+        Ok(())
+    }
 }
 
 impl<'de> Deserialize<'de> for LinkCondition {
@@ -407,6 +454,8 @@ impl<'de> Deserialize<'de> for LinkCondition {
             buffer_ms: Option<u32>,
             #[serde(deserialize_with = "coerce::or_string")]
             reorder_pct: f32,
+            #[serde(deserialize_with = "coerce::or_string")]
+            in_order: bool,
             #[serde(deserialize_with = "coerce::or_string")]
             duplicate_pct: f32,
             #[serde(deserialize_with = "coerce::or_string")]
@@ -436,6 +485,7 @@ impl<'de> Deserialize<'de> for LinkCondition {
                 loss_burst_pkts: f.loss_burst_pkts,
                 buffer_ms: f.buffer_ms,
                 reorder_pct: f.reorder_pct,
+                in_order: f.in_order,
                 duplicate_pct: f.duplicate_pct,
                 corrupt_pct: f.corrupt_pct,
                 jitter_dist: f.jitter_dist,
@@ -448,7 +498,7 @@ impl<'de> Deserialize<'de> for LinkCondition {
 }
 
 /// Serde helpers that accept both native types and string representations.
-mod coerce {
+pub(crate) mod coerce {
     use std::{fmt::Display, str::FromStr};
 
     use serde::{Deserialize, Deserializer};
@@ -478,7 +528,7 @@ mod coerce {
 
     /// Accepts a number, a string, or null, mapping null and the empty string
     /// to `None` so an unset knob stays unset.
-    pub(super) fn opt_or_string<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+    pub(crate) fn opt_or_string<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
     where
         D: Deserializer<'de>,
         T: Deserialize<'de> + FromStr,
@@ -592,6 +642,44 @@ impl DelayDist {
     }
 }
 
+/// The lab's seed and the node whose link conditions it seeds.
+#[derive(Clone, Debug)]
+pub(crate) struct LinkSeeds {
+    lab_seed: Option<u64>,
+    node: Arc<str>,
+}
+
+impl LinkSeeds {
+    /// Creates the link seeds of `node`.
+    pub(crate) fn new(lab_seed: Option<u64>, node: Arc<str>) -> Self {
+        Self { lab_seed, node }
+    }
+
+    /// Seeds an unseeded condition for `direction` on `ifname`.
+    pub(crate) fn seed_condition(
+        &self,
+        condition: LinkCondition,
+        ifname: &str,
+        direction: LinkDirection,
+    ) -> LinkCondition {
+        let Some(lab_seed) = self.lab_seed.filter(|_| condition.seed.is_none()) else {
+            return condition;
+        };
+        let direction = match direction {
+            LinkDirection::Egress => "egress",
+            LinkDirection::Ingress => "ingress",
+            LinkDirection::Both => "both",
+        };
+        let hash = [&*self.node, ifname, direction]
+            .join("\0")
+            .bytes()
+            .fold(FNV_OFFSET, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+            });
+        condition.seed(seed2(lab_seed, hash))
+    }
+}
+
 /// Formats milliseconds for `tc` in microseconds, keeping fractions.
 fn us(ms: f32) -> String {
     format!("{}us", (f64::from(ms) * 1000.0).round().max(0.0))
@@ -665,6 +753,9 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
             args.extend(["bytes".into(), bytes.to_string()]);
         }
     }
+    if limits.in_order && limits.jitter_ms > 0 {
+        args.extend(["rate".into(), "100gbit".into()]);
+    }
     if let Some(seed) = limits.seed {
         args.extend(["seed".into(), seed.to_string()]);
     }
@@ -675,22 +766,89 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
 ///
 /// # Errors
 ///
-/// Returns an error when the rate cap is `Some(0)`, which `tbf` cannot express,
-/// or when a `tc` command fails.
+/// Returns an error if `tc` rejects the condition or the kernel ignores its
+/// seed. `ifname` is then left without impairment.
 pub(crate) async fn apply_impair(ifname: &str, cond: LinkCondition) -> Result<()> {
+    cond.check()?;
     remove_qdisc(ifname).await;
+    let added = add_impair(ifname, cond).await;
+    if added.is_err() {
+        remove_qdisc(ifname).await;
+    }
+    added
+}
+
+/// Adds the qdiscs of `cond` to a bare `ifname`.
+async fn add_impair(ifname: &str, cond: LinkCondition) -> Result<()> {
     let qdisc = Qdisc::new(ifname);
     qdisc.add_netem_root(cond).await?;
-    if let Some(rate_kbit) = cond.rate_kbit {
-        if rate_kbit == 0 {
-            bail!(
-                "link condition has a rate cap of 0 kbit/s, which tbf cannot express; \
-                 leave rate_kbit unset (or call `uncapped()`) for an uncapped link"
-            );
+    if let Some(seed) = cond.seed {
+        // Kernels before 6.6 accept a seed without applying it, and only
+        // kernels applying it dump it back.
+        let mut cmd = Command::new("tc");
+        cmd.args(["-j", "qdisc", "show", "dev", ifname]);
+        let shown = tc_output(cmd, "tc qdisc show").await?;
+        if root_netem_seed(&shown)? != Some(seed) {
+            bail!("the kernel ignores netem seeds, which need Linux 6.6 or later");
         }
+    }
+    if let Some(rate_kbit) = cond.rate_kbit {
         qdisc.add_tbf(rate_kbit, cond.buffer_ms).await?;
     }
     Ok(())
+}
+
+/// Returns the seed of the root netem in the output of `tc -j qdisc show`.
+fn root_netem_seed(json: &[u8]) -> Result<Option<u64>> {
+    let shown: Vec<serde_json::Value> =
+        serde_json::from_slice(json).context("cannot parse tc's qdiscs")?;
+    let seed = shown
+        .iter()
+        .find(|q| q["root"] == true && q["kind"] == "netem")
+        .and_then(|q| q["options"]["seed"].as_u64());
+    Ok(seed)
+}
+
+/// Counters of a single qdisc, as `tc -s qdisc show` prints them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QdiscStats {
+    /// Kind of the qdisc, such as `netem` or `tbf`.
+    pub kind: String,
+    /// Handle of the qdisc, such as `1:`.
+    pub handle: String,
+    /// Class the qdisc hangs from, `None` at the root.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Bytes sent.
+    pub bytes: u64,
+    /// Packets sent.
+    pub packets: u64,
+    /// Packets dropped, by a full queue or by netem's loss.
+    pub drops: u64,
+    /// Times the qdisc held back a packet over its rate.
+    pub overlimits: u64,
+    /// Packets put back into the queue.
+    pub requeues: u64,
+    /// Bytes queued now.
+    pub backlog: u64,
+    /// Packets queued now.
+    pub qlen: u64,
+}
+
+impl QdiscStats {
+    /// Parses the output of `tc -s -j qdisc show`.
+    fn parse_list(json: &[u8]) -> Result<Vec<Self>> {
+        serde_json::from_slice(json).context("cannot parse tc's qdisc statistics")
+    }
+}
+
+/// Returns the counters of the qdiscs on `ifname`. Caller must already be in the target ns.
+pub(crate) async fn qdisc_stats(ifname: &str) -> Result<Vec<QdiscStats>> {
+    let mut cmd = Command::new("tc");
+    cmd.args(["-s", "-j", "qdisc", "show", "dev", ifname]);
+    let shown = tc_output(cmd, "tc -s qdisc show").await?;
+    QdiscStats::parse_list(&shown)
 }
 
 pub(crate) async fn remove_qdisc(ifname: &str) {
@@ -761,7 +919,13 @@ impl<'a> Qdisc<'a> {
     }
 }
 
-async fn ensure_success(mut cmd: Command, context: &str) -> Result<()> {
+async fn ensure_success(cmd: Command, context: &str) -> Result<()> {
+    tc_output(cmd, context).await?;
+    Ok(())
+}
+
+/// Runs `cmd` and returns its stdout.
+async fn tc_output(mut cmd: Command, context: &str) -> Result<Vec<u8>> {
     // Retry on transient EAGAIN (os error 11) which can happen on
     // resource-constrained CI runners when many namespaces are being
     // created/torn down in quick succession.
@@ -771,7 +935,7 @@ async fn ensure_success(mut cmd: Command, context: &str) -> Result<()> {
             tokio::time::sleep(std::time::Duration::from_millis(50 * attempt as u64)).await;
         }
         match cmd.output().await {
-            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) if out.status.success() => return Ok(out.stdout),
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 bail!("{context} failed: {stderr}");
@@ -965,6 +1129,91 @@ mod tests {
         // Sim files substitute `${matrix.seed}` as a string.
         assert_eq!(parse(r#"condition = { seed = "7" }"#).seed, Some(7));
         assert_eq!(parse("condition = { latency_ms = 1 }").seed, None);
+    }
+
+    #[test]
+    fn in_order_adds_a_rate_only_with_jitter() {
+        let cond = LinkCondition::new()
+            .latency_ms(10)
+            .jitter_ms(2)
+            .reorder_pct(1.0)
+            .in_order(true)
+            .seed(7);
+        assert_eq!(
+            netem_args(&cond).join(" "),
+            "delay 10ms 2ms reorder 1.000% rate 100gbit seed 7"
+        );
+        let steady = LinkCondition::new().latency_ms(10).in_order(true);
+        assert_eq!(netem_args(&steady).join(" "), "delay 10ms");
+        assert!(parse("condition = { in_order = true }").in_order);
+        assert!(parse(r#"condition = { in_order = "true" }"#).in_order);
+        assert!(!parse("condition = { latency_ms = 1 }").in_order);
+    }
+
+    #[test]
+    fn link_seeds_keep_a_condition_seed_and_differ_per_direction() {
+        let seeded = |lab_seed, node: &str, ifname, direction| {
+            LinkSeeds::new(lab_seed, node.into())
+                .seed_condition(LinkCondition::new(), ifname, direction)
+                .seed
+        };
+        let up = seeded(Some(7), "client", "eth0", LinkDirection::Egress);
+        assert_eq!(up, seeded(Some(7), "client", "eth0", LinkDirection::Egress));
+        assert_ne!(
+            up,
+            seeded(Some(7), "client", "eth0", LinkDirection::Ingress)
+        );
+        assert_ne!(up, seeded(Some(7), "client", "eth1", LinkDirection::Egress));
+        assert_ne!(up, seeded(Some(7), "server", "eth0", LinkDirection::Egress));
+        assert_ne!(up, seeded(Some(8), "client", "eth0", LinkDirection::Egress));
+        assert_eq!(seeded(None, "client", "eth0", LinkDirection::Egress), None);
+        let own = LinkSeeds::new(Some(7), "client".into()).seed_condition(
+            LinkCondition::new().seed(1),
+            "eth0",
+            LinkDirection::Egress,
+        );
+        assert_eq!(own.seed, Some(1));
+    }
+
+    #[test]
+    fn root_netem_seed_reads_the_seed_tc_shows() -> Result<()> {
+        let seeded = br#"[{"kind":"netem","handle":"1:","root":true,"refcnt":2,
+            "options":{"limit":1000,"seed":7,"ecn":false,"gap":0}},
+            {"kind":"tbf","handle":"10:","parent":"1:1","options":{}}]"#;
+        assert_eq!(root_netem_seed(seeded)?, Some(7));
+        let unseeded = br#"[{"kind":"netem","handle":"1:","root":true,
+            "options":{"limit":1000,"ecn":false,"gap":0}}]"#;
+        assert_eq!(root_netem_seed(unseeded)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn parses_qdisc_stats() -> Result<()> {
+        let shown = include_bytes!("../tests/fixtures/tc-stats-netem-tbf.json");
+        let stats = QdiscStats::parse_list(shown)?;
+        let [netem, tbf] = stats.as_slice() else {
+            bail!("two qdiscs: {stats:?}");
+        };
+        assert_eq!(
+            (netem.kind.as_str(), netem.handle.as_str(), &netem.parent),
+            ("netem", "1:", &None)
+        );
+        assert_eq!((netem.drops, netem.backlog, netem.qlen), (180, 3340, 20));
+        assert_eq!(
+            (tbf.kind.as_str(), tbf.parent.as_deref()),
+            ("tbf", Some("1:1"))
+        );
+        let shown = include_bytes!("../tests/fixtures/tc-stats-in-order.json");
+        let stats = QdiscStats::parse_list(shown)?;
+        assert_eq!(
+            stats
+                .iter()
+                .map(|q| (q.bytes, q.packets))
+                .collect::<Vec<_>>(),
+            [(712, 10), (712, 10)]
+        );
+        assert!(QdiscStats::parse_list(b"[]")?.is_empty());
+        Ok(())
     }
 
     #[test]

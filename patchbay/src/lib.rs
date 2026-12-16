@@ -246,7 +246,7 @@ pub use lab::{
     ConntrackTimeouts, DefaultRegions, DelayDist, Firewall, FirewallConfig, FirewallConfigBuilder,
     IpSupport, Ipv6DadMode, Ipv6Profile, Ipv6ProvisioningMode, Ix, Lab, LabBuilder, LinkCondition,
     LinkDirection, Nat, NatConfig, NatConfigBuilder, NatConfigError, NatFiltering, NatMapping,
-    NatV6Mode, OutDir, Region, RegionLink, Slots, TestGuard,
+    NatV6Mode, OutDir, QdiscStats, Region, RegionLink, Slots, TestGuard,
 };
 pub use metrics::MetricsBuilder;
 pub use router::{Router, RouterBuilder, RouterIface, RouterPreset};

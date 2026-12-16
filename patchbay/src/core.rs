@@ -14,6 +14,7 @@ use ipnet::{Ipv4Net, Ipv6Net};
 
 use crate::{
     nft::nptv6_wan_prefix,
+    qdisc::LinkSeeds,
     wiring::{add_host, link_local_from_seed, seed2, seed3},
     Firewall, IpSupport, Ipv6ProvisioningMode, LinkCondition, NatConfig, NatV6Mode,
 };
@@ -53,6 +54,8 @@ pub(crate) struct CoreConfig {
     pub public_cidr_v6: Ipv6Net,
     /// Tracing span for this lab; used to parent worker thread spans.
     pub span: tracing::Span,
+    /// The lab's seed, see [`LabBuilder::seed`](crate::LabBuilder::seed).
+    pub seed: Option<u64>,
 }
 
 /// Opaque identifier for a node (device or router) in the topology graph.
@@ -402,6 +405,7 @@ pub(crate) struct IfaceBuild {
     pub(crate) ifname: Arc<str>,
     pub(crate) is_default: bool,
     pub(crate) idx: u64,
+    pub(crate) seeds: LinkSeeds,
 }
 
 /// Per-device DNS host entries for `/etc/hosts` overlay.
@@ -687,6 +691,11 @@ impl NetworkCore {
     /// Returns switch data for `id`.
     pub(crate) fn switch(&self, id: NodeId) -> Option<&Switch> {
         self.switches.get(&id)
+    }
+
+    /// Returns the seeds of `node`'s link conditions, derived from the lab's seed.
+    pub(crate) fn link_seeds(&self, node: &Arc<str>) -> LinkSeeds {
+        LinkSeeds::new(self.cfg.seed, node.clone())
     }
 
     /// Returns the gateway router namespace and the name of the router-side
@@ -1057,6 +1066,7 @@ impl NetworkCore {
             ifname: ifname.into(),
             is_default: false,
             idx: iface.idx,
+            seeds: self.link_seeds(&dev.name),
         };
         Ok(AddIfaceSetup {
             iface_build,
@@ -1135,6 +1145,7 @@ impl NetworkCore {
             ifname: ifname.into(),
             is_default,
             idx: old_idx,
+            seeds: self.link_seeds(&dev.name),
         };
         Ok(ReplugIfaceSetup {
             iface_build,
@@ -1701,10 +1712,14 @@ impl NetworkCore {
 
     // ── Link target resolution ───────────────────────────────────────
 
-    /// Resolves the `(namespace, ifname)` for impairment between two connected nodes.
+    /// Resolves the `(node name, namespace, ifname)` for impairment between two connected nodes.
     ///
     /// Handles Device↔Router (in either order) and Router↔Router (upstream/downstream).
-    pub(crate) fn resolve_link_target(&self, a: NodeId, b: NodeId) -> Result<(Arc<str>, Arc<str>)> {
+    pub(crate) fn resolve_link_target(
+        &self,
+        a: NodeId,
+        b: NodeId,
+    ) -> Result<(Arc<str>, Arc<str>, Arc<str>)> {
         // Try Device ↔ Router in both orderings.
         for (dev_id, router_id) in [(a, b), (b, a)] {
             if let (Some(dev), Some(router)) = (self.device(dev_id), self.router(router_id)) {
@@ -1722,7 +1737,7 @@ impl NetworkCore {
                             router.name
                         )
                     })?;
-                return Ok((dev.ns.clone(), iface.ifname.clone()));
+                return Ok((dev.name.clone(), dev.ns.clone(), iface.ifname.clone()));
             }
         }
 
@@ -1732,13 +1747,13 @@ impl NetworkCore {
             // Check if b is downstream of a.
             if let Some(a_down) = ra.downlink {
                 if rb.uplink == Some(a_down) {
-                    return Ok((rb.ns.clone(), rb.wan_ifname(ix_sw).into()));
+                    return Ok((rb.name.clone(), rb.ns.clone(), rb.wan_ifname(ix_sw).into()));
                 }
             }
             // Check if a is downstream of b.
             if let Some(b_down) = rb.downlink {
                 if ra.uplink == Some(b_down) {
-                    return Ok((ra.ns.clone(), ra.wan_ifname(ix_sw).into()));
+                    return Ok((ra.name.clone(), ra.ns.clone(), ra.wan_ifname(ix_sw).into()));
                 }
             }
             bail!(

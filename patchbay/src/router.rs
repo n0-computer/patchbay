@@ -20,11 +20,11 @@ use crate::{
     device::record_metric,
     event::{LabEventKind, RouterState},
     firewall::{Firewall, FirewallConfigBuilder},
-    lab::{Ipv6ProvisioningMode, LabInner, LinkCondition},
+    lab::{Ipv6ProvisioningMode, LabInner, LinkCondition, LinkDirection, QdiscStats},
     nat::{ConntrackTimeouts, IpSupport, Nat, NatConfig, NatV6Mode},
     netlink::Netlink,
     nft::{
-        apply_firewall, apply_nat_for_router, apply_nat_v6, apply_or_remove_impair,
+        apply_firewall, apply_nat_for_router, apply_nat_v6, apply_or_remove_impair, qdisc_stats_in,
         remove_firewall, run_nft_in,
     },
     wiring::{self, setup_router_async, RouterSetupData},
@@ -630,7 +630,8 @@ impl Router {
     ///
     /// # Errors
     ///
-    /// Returns an error if the router has been removed.
+    /// Returns an error if the router has been removed or `tc` rejects the
+    /// condition.
     pub async fn set_downlink_condition(&self, impair: Option<LinkCondition>) -> Result<()> {
         let op = self
             .lab
@@ -642,12 +643,33 @@ impl Router {
             .lab
             .with_router(self.id, |r| r.downlink_bridge.clone())
             .ok_or_else(|| anyhow!("router removed"))?;
-        apply_or_remove_impair(&self.lab.netns, &self.ns, &bridge, impair).await;
+        let seeds = self
+            .lab
+            .core
+            .lock()
+            .expect("poisoned")
+            .link_seeds(&self.name);
+        // The bridge's name differs between labs, so the seed uses a fixed name.
+        let seeded = impair.map(|c| seeds.seed_condition(c, "downlink", LinkDirection::Egress));
+        apply_or_remove_impair(&self.lab.netns, &self.ns, &bridge, seeded).await?;
         self.lab.emit(LabEventKind::DownlinkConditionChanged {
             router: self.name.to_string(),
-            condition: impair,
+            condition: seeded,
         });
         Ok(())
+    }
+
+    /// Returns the counters of the qdiscs on this router's downlink bridge, the root first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the router has been removed.
+    pub async fn downlink_qdisc_stats(&self) -> Result<Vec<QdiscStats>> {
+        let bridge = self
+            .lab
+            .with_router(self.id, |r| r.downlink_bridge.clone())
+            .ok_or_else(|| anyhow!("router removed"))?;
+        qdisc_stats_in(&self.lab.netns, &self.ns, &bridge).await
     }
 
     /// Sets or removes the firewall on this router at runtime.

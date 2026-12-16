@@ -8,7 +8,7 @@ use ipnet::{Ipv4Net, Ipv6Net};
 use crate::{
     core::{DeviceIfaceData, NodeId, Renewal},
     event::LabEventKind,
-    lab::{LabInner, LinkCondition, LinkDirection},
+    lab::{LabInner, LinkCondition, LinkDirection, QdiscStats},
 };
 
 /// Unified configuration for a device network interface.
@@ -247,6 +247,11 @@ impl Iface {
     ///
     /// For dummy interfaces, `Ingress` returns an error (no bridge-side
     /// veth). `Both` sets egress only and silently skips ingress.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `tc` rejects the condition. Each direction `tc`
+    /// rejected is then left without a condition.
     pub async fn set_condition(
         &self,
         condition: LinkCondition,
@@ -277,7 +282,7 @@ impl Iface {
 
         let verb = if condition.is_some() { "set" } else { "clear" };
 
-        let (dev_ns, gateway, op) = {
+        let (dev_ns, gateway, op, seeds) = {
             let inner = self.lab.core.lock().expect("poisoned");
             let dev = inner
                 .device(self.device)
@@ -295,37 +300,57 @@ impl Iface {
                 );
             }
 
-            (dev.ns.clone(), inner.gateway_veth(iface)?, op)
+            (
+                dev.ns.clone(),
+                inner.gateway_veth(iface)?,
+                op,
+                inner.link_seeds(&dev.name),
+            )
         };
+        if let Some(cond) = &condition {
+            cond.check()?;
+        }
+        let seeded =
+            |direction| condition.map(|c| seeds.seed_condition(c, &self.ifname, direction));
+        let (egress, ingress) = (
+            seeded(LinkDirection::Egress),
+            seeded(LinkDirection::Ingress),
+        );
         let _guard = op.lock().await;
 
-        // Apply egress.
-        if matches!(direction, LinkDirection::Egress | LinkDirection::Both) {
-            apply_or_remove_impair(&self.lab.netns, &dev_ns, &self.ifname, condition).await;
-        }
-
-        // Apply ingress (skip silently for dummy + Both).
-        if let Some((ref gw_ns, ref gw_ifname)) = gateway {
-            if matches!(direction, LinkDirection::Ingress | LinkDirection::Both) {
-                apply_or_remove_impair(&self.lab.netns, gw_ns, gw_ifname, condition).await;
+        // A direction is stored as `Some(None)` once touched, since a failed
+        // apply leaves it unimpaired.
+        let mut stored_egress = None;
+        let mut stored_ingress = None;
+        let applied = async {
+            if matches!(direction, LinkDirection::Egress | LinkDirection::Both) {
+                stored_egress = Some(None);
+                apply_or_remove_impair(&self.lab.netns, &dev_ns, &self.ifname, egress).await?;
+                stored_egress = Some(condition);
             }
+            // Dummy interfaces have no ingress, so `Both` skips it.
+            if let Some((ref gw_ns, ref gw_ifname)) = gateway {
+                if matches!(direction, LinkDirection::Ingress | LinkDirection::Both) {
+                    stored_ingress = Some(None);
+                    apply_or_remove_impair(&self.lab.netns, gw_ns, gw_ifname, ingress).await?;
+                    stored_ingress = Some(condition);
+                }
+            }
+            anyhow::Ok(())
         }
+        .await;
 
-        // Update stored state.
         {
             let mut inner = self.lab.core.lock().expect("poisoned");
-            if let Some(dev) = inner.device_mut(self.device) {
-                if let Some(iface) = dev.iface_mut(&self.ifname) {
-                    match direction {
-                        LinkDirection::Egress => iface.egress = condition,
-                        LinkDirection::Ingress => iface.ingress = condition,
-                        LinkDirection::Both => {
-                            iface.egress = condition;
-                            if gateway.is_some() {
-                                iface.ingress = condition;
-                            }
-                        }
-                    }
+            if let Some(iface) = inner
+                .device_mut(self.device)
+                .and_then(|dev| dev.iface_mut(&self.ifname))
+            {
+                if let Some(egress) = stored_egress {
+                    iface.egress = egress;
+                }
+                if let Some(ingress) = stored_ingress {
+                    iface.ingress = ingress;
                 }
             }
         }
@@ -333,10 +358,40 @@ impl Iface {
         self.lab.emit(LabEventKind::LinkConditionChanged {
             device: self.device_name(),
             iface: self.ifname.to_string(),
-            egress: self.egress(),
-            ingress: self.ingress(),
+            egress: self
+                .egress()
+                .map(|c| seeds.seed_condition(c, &self.ifname, LinkDirection::Egress)),
+            ingress: self
+                .ingress()
+                .map(|c| seeds.seed_condition(c, &self.ifname, LinkDirection::Ingress)),
         });
-        Ok(())
+        applied
+    }
+
+    /// Returns the counters of the qdiscs of `direction`, the root first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for [`LinkDirection::Both`], and for ingress on a
+    /// dummy interface.
+    pub async fn qdisc_stats(&self, direction: LinkDirection) -> Result<Vec<QdiscStats>> {
+        let (ns, ifname) = {
+            let inner = self.lab.core.lock().expect("poisoned");
+            let dev = inner
+                .device(self.device)
+                .ok_or_else(|| anyhow!("device removed"))?;
+            let iface = dev
+                .iface(&self.ifname)
+                .ok_or_else(|| anyhow!("interface '{}' removed", self.ifname))?;
+            match direction {
+                LinkDirection::Egress => (dev.ns.clone(), self.ifname.to_string()),
+                LinkDirection::Ingress => inner.gateway_veth(iface)?.ok_or_else(|| {
+                    anyhow!("dummy interface '{}' has no ingress qdisc", self.ifname)
+                })?,
+                LinkDirection::Both => bail!("qdisc stats need egress or ingress, not both"),
+            }
+        };
+        crate::nft::qdisc_stats_in(&self.lab.netns, &ns, &ifname).await
     }
 
     // ── Mutate: link state ──

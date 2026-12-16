@@ -15,7 +15,7 @@ use tracing::Instrument as _;
 use crate::{
     core::{self, IfaceBuild, NodeId},
     event::{DeviceState, IfaceSnapshot, LabEventKind},
-    lab::{Ipv6ProvisioningMode, LabInner},
+    lab::{Ipv6ProvisioningMode, LabInner, LinkDirection},
     netlink::Netlink,
     nft::apply_or_remove_impair,
     wiring::{self, setup_device_async, DeviceSetupData},
@@ -282,13 +282,18 @@ impl Device {
             let ra_default_enabled = inner.ra_default_enabled_for_switch(uplink)?;
             (
                 dev.ns.clone(),
-                iface.egress,
+                iface.egress.map(|c| {
+                    inner
+                        .link_seeds(&dev.name)
+                        .seed_condition(c, to, LinkDirection::Egress)
+                }),
                 gw_ip,
                 gw_v6.global_v6,
                 gw_v6.link_local_v6,
                 ra_default_enabled,
             )
         };
+        apply_or_remove_impair(&self.lab.netns, &ns, to, egress).await?;
         let to_owned = to.to_string();
         let primary_v6 =
             select_default_v6_gateway(provisioning, ra_default_enabled, gw_v6, gw_ll_v6);
@@ -308,7 +313,6 @@ impl Device {
             )
             .await?;
         }
-        apply_or_remove_impair(&self.lab.netns, &ns, to, egress).await;
         self.lab
             .core
             .lock()
@@ -570,6 +574,7 @@ impl Device {
                     ifname: iface.ifname.clone(),
                     is_default: false,
                     idx: iface.idx,
+                    seeds: inner.link_seeds(&dev.name),
                 };
                 let cfg_prefix = inner.cfg.prefix.clone();
                 let cfg_root = inner.cfg.root_ns.clone();
@@ -751,6 +756,7 @@ impl DeviceBuilder {
                         ifname: iface.ifname.clone(),
                         is_default: iface.ifname == dev.default_via,
                         idx: iface.idx,
+                        seeds: inner.link_seeds(&dev.name),
                     });
                 } else {
                     // Routed interface: veth pair, gateway, pool allocation.
@@ -812,6 +818,7 @@ impl DeviceBuilder {
                         ifname: iface.ifname.clone(),
                         is_default: iface.ifname == dev.default_via,
                         idx: iface.idx,
+                        seeds: inner.link_seeds(&dev.name),
                     });
                 }
             }

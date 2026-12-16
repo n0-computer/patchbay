@@ -7,8 +7,11 @@ use ipnet::Ipv6Net;
 use tracing::{debug, trace};
 
 use crate::{
-    core::RouterConfig, netns, qdisc, wiring::set_sysctl_root, ConntrackTimeouts, LinkCondition,
-    NatConfig, NatFiltering, NatMapping, NatV6Mode,
+    core::RouterConfig,
+    netns,
+    qdisc::{self, QdiscStats},
+    wiring::set_sysctl_root,
+    ConntrackTimeouts, LinkCondition, NatConfig, NatFiltering, NatMapping, NatV6Mode,
 };
 
 /// Returns `true` when the NAT uses the fullcone DNAT map (Endpoint-Independent
@@ -464,23 +467,30 @@ pub(crate) async fn apply_impair_in(
     ns: &str,
     ifname: &str,
     impair: LinkCondition,
-) {
+) -> Result<()> {
     debug!(ns = %ns, ifname = %ifname, impair = ?impair, "tc: apply impairment");
-    let limits = impair;
-    let ifname = ifname.to_string();
-    let rt = match netns.rt_handle_for(ns) {
-        Ok(rt) => rt,
-        Err(e) => {
-            tracing::warn!(ns = %ns, error = %e, "apply_impair_in: no rt handle");
-            return;
-        }
-    };
-    if let Err(e) = rt
-        .spawn(async move { qdisc::apply_impair(&ifname, limits).await })
+    let task_ifname = ifname.to_string();
+    netns
+        .rt_handle_for(ns)?
+        .spawn(async move { qdisc::apply_impair(&task_ifname, impair).await })
         .await
-    {
-        tracing::warn!(ns = %ns, error = %e, "apply_impair_in failed");
-    }
+        .context("tc impair task panicked")?
+        .with_context(|| format!("cannot impair {ifname} in {ns}"))
+}
+
+/// Returns the counters of the qdiscs on `ifname` inside `ns`.
+pub(crate) async fn qdisc_stats_in(
+    netns: &netns::NetnsManager,
+    ns: &str,
+    ifname: &str,
+) -> Result<Vec<QdiscStats>> {
+    let task_ifname = ifname.to_string();
+    netns
+        .rt_handle_for(ns)?
+        .spawn(async move { qdisc::qdisc_stats(&task_ifname).await })
+        .await
+        .context("tc stats task panicked")?
+        .with_context(|| format!("cannot read the qdiscs of {ifname} in {ns}"))
 }
 
 /// Applies or removes impairment on `ifname` inside `ns`.
@@ -489,18 +499,16 @@ pub(crate) async fn apply_or_remove_impair(
     ns: &str,
     ifname: &str,
     impair: Option<LinkCondition>,
-) {
+) -> Result<()> {
     match impair {
         Some(imp) => apply_impair_in(netns, ns, ifname, imp).await,
         None => {
             let ifname = ifname.to_string();
-            let rt = match netns.rt_handle_for(ns) {
-                Ok(rt) => rt,
-                Err(_) => return,
-            };
-            let _ = rt
+            netns
+                .rt_handle_for(ns)?
                 .spawn(async move { qdisc::remove_qdisc(&ifname).await })
-                .await;
+                .await
+                .context("tc remove task panicked")
         }
     }
 }

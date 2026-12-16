@@ -18,6 +18,9 @@ pub struct LabConfig {
     /// Raw device tables; post-processed by [`LabBuilder::config`](crate::LabBuilder::config).
     #[serde(default)]
     pub device: HashMap<String, toml::Value>,
+    /// Seeds the lab as [`LabBuilder::seed`](crate::LabBuilder::seed) does.
+    #[serde(default, deserialize_with = "crate::qdisc::coerce::opt_or_string")]
+    pub seed: Option<u64>,
 }
 
 /// Per-region latency configuration.

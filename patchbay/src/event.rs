@@ -176,9 +176,9 @@ pub enum LabEventKind {
         device: String,
         /// Interface name.
         iface: String,
-        /// Egress condition (`None` = removed).
+        /// Egress condition as applied, seeded from the lab's seed (`None` = removed).
         egress: Option<LinkCondition>,
-        /// Ingress condition (`None` = removed).
+        /// Ingress condition as applied, seeded from the lab's seed (`None` = removed).
         ingress: Option<LinkCondition>,
     },
     /// Router downlink condition changed (affects all downstream traffic).
@@ -186,7 +186,7 @@ pub enum LabEventKind {
     DownlinkConditionChanged {
         /// Router name.
         router: String,
-        /// New condition (`None` = removed).
+        /// New condition as applied, seeded from the lab's seed (`None` = removed).
         condition: Option<LinkCondition>,
     },
     /// Device interface brought up.
