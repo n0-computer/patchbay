@@ -20,7 +20,7 @@ use crate::{
     device::record_metric,
     event::{LabEventKind, RouterState},
     firewall::{Firewall, FirewallConfigBuilder},
-    lab::{Ipv6ProvisioningMode, LabInner, LinkCondition},
+    lab::{Ipv6ProvisioningMode, LabInner, LinkCondition, LinkDirection},
     nat::{ConntrackTimeouts, IpSupport, Nat, NatConfig, NatV6Mode},
     netlink::Netlink,
     nft::{
@@ -643,7 +643,10 @@ impl Router {
             .lab
             .with_router(self.id, |r| r.downlink_bridge.clone())
             .ok_or_else(|| anyhow!("router removed"))?;
-        apply_or_remove_impair(&self.lab.netns, &self.ns, &bridge, impair).await?;
+        let seed = self.lab.core.lock().expect("poisoned").cfg.seed;
+        let seeded =
+            impair.map(|c| c.or_way_seed(seed, &self.name, "downlink", LinkDirection::Egress));
+        apply_or_remove_impair(&self.lab.netns, &self.ns, &bridge, seeded).await?;
         self.lab.emit(LabEventKind::DownlinkConditionChanged {
             router: self.name.to_string(),
             condition: impair,

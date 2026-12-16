@@ -623,7 +623,8 @@ impair = { latency_ms = 20, slots = { ms = 4.5, jitter_ms = 1.5, bytes = 15000 }
 `seed` makes loss, corruption, delay jitter and slot gaps drawn from `dist`
 repeatable: two links with the same seed and the same packets draw the same
 values. Uniform slot gaps stay random, since the kernel draws them outside the
-seeded generator. Kernels older than 6.6 ignore the seed.
+seeded generator. A seed fails to apply on kernels older than 6.6, which would
+ignore it. `Lab::builder().seed(n)` seeds every unseeded way of the lab.
 
 ---
 

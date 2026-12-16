@@ -281,7 +281,7 @@ impl Iface {
 
         let verb = if condition.is_some() { "set" } else { "clear" };
 
-        let (dev_ns, gateway, op) = {
+        let (dev_ns, gateway, op, egress, ingress) = {
             let inner = self.lab.core.lock().expect("poisoned");
             let dev = inner
                 .device(self.device)
@@ -299,19 +299,32 @@ impl Iface {
                 );
             }
 
-            (dev.ns.clone(), inner.gateway_veth(iface)?, op)
+            let seeded = |direction| {
+                condition.map(|c| c.or_way_seed(inner.cfg.seed, &dev.name, &self.ifname, direction))
+            };
+            let (egress, ingress) = (
+                seeded(LinkDirection::Egress),
+                seeded(LinkDirection::Ingress),
+            );
+            (
+                dev.ns.clone(),
+                inner.gateway_veth(iface)?,
+                op,
+                egress,
+                ingress,
+            )
         };
         let _guard = op.lock().await;
 
         // Apply egress.
         if matches!(direction, LinkDirection::Egress | LinkDirection::Both) {
-            apply_or_remove_impair(&self.lab.netns, &dev_ns, &self.ifname, condition).await?;
+            apply_or_remove_impair(&self.lab.netns, &dev_ns, &self.ifname, egress).await?;
         }
 
         // Apply ingress (skip silently for dummy + Both).
         if let Some((ref gw_ns, ref gw_ifname)) = gateway {
             if matches!(direction, LinkDirection::Ingress | LinkDirection::Both) {
-                apply_or_remove_impair(&self.lab.netns, gw_ns, gw_ifname, condition).await?;
+                apply_or_remove_impair(&self.lab.netns, gw_ns, gw_ifname, ingress).await?;
             }
         }
 

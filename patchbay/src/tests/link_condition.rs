@@ -1368,3 +1368,63 @@ async fn in_order_reaches_the_netem() -> Result<()> {
     assert!(shown.contains("\"kind\":\"tbf\""), "{shown}");
     Ok(())
 }
+
+fn netem_seeds(dev: Option<&str>) -> Result<Vec<u64>> {
+    let mut tc = std::process::Command::new("tc");
+    tc.args(["-j", "qdisc", "show"]);
+    if let Some(dev) = dev {
+        tc.args(["dev", dev]);
+    }
+    let shown: serde_json::Value = serde_json::from_slice(&tc.output()?.stdout)?;
+    let seeds = shown
+        .as_array()
+        .context("tc's qdiscs")?
+        .iter()
+        .filter_map(|q| q["options"]["seed"].as_u64())
+        .collect();
+    Ok(seeds)
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[traced_test]
+async fn a_lab_seed_seeds_every_way_the_same_in_every_lab() -> Result<()> {
+    check_caps()?;
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let lab = Lab::builder().seed(7).build().await?;
+        assert_eq!(lab.seed(), Some(7));
+        let isp = lab.add_router("isp").build().await?;
+        let home = lab
+            .add_router("home")
+            .upstream(isp.id())
+            .downlink_condition(LinkCondition::wifi())
+            .build()
+            .await?;
+        let dev = lab
+            .add_device("dev")
+            .iface(
+                "eth0",
+                IfaceConfig::routed(home.id())
+                    .condition(LinkCondition::wifi(), LinkDirection::Egress),
+            )
+            .iface(
+                "eth1",
+                IfaceConfig::routed(home.id())
+                    .condition(LinkCondition::wifi().seed(3), LinkDirection::Egress),
+            )
+            .build()
+            .await?;
+        lab.set_link_condition(home.id(), isp.id(), Some(LinkCondition::wifi()))
+            .await?;
+        let eth0 = dev.run_sync(|| netem_seeds(Some("eth0")))?;
+        let eth1 = dev.run_sync(|| netem_seeds(Some("eth1")))?;
+        let home = home.run_sync(|| netem_seeds(None))?;
+        assert_eq!(eth1, [3]);
+        assert_eq!(eth0.len(), 1);
+        assert_eq!(home.len(), 2, "{home:?}");
+        assert!(!home.contains(&eth0[0]));
+        runs.push((eth0, home));
+    }
+    assert_eq!(runs[0], runs[1]);
+    Ok(())
+}

@@ -2,6 +2,8 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
+use crate::{wiring::seed2, LinkDirection};
+
 /// Max retries for transient EAGAIN (os error 11) when spawning `tc` commands.
 const SPAWN_RETRIES: u32 = 3;
 
@@ -10,6 +12,15 @@ const DEFAULT_BUFFER_MS: u32 = 400;
 
 /// Mean burst length selected by [`LinkCondition::bursty_loss`].
 const DEFAULT_LOSS_BURST_PKTS: u32 = 5;
+
+/// The first kernel version with `TCA_NETEM_PRNG_SEED`.
+const NETEM_SEED_KERNEL: (u32, u32) = (6, 6);
+
+/// FNV-1a's offset basis.
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a's prime.
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
 /// Link impairment profile, applied with `tc netem` and, when a rate cap is
 /// set, `tc tbf`.
@@ -95,8 +106,8 @@ pub struct LinkCondition {
     /// Two links with the same seed and the same packets draw the same loss,
     /// corruption, delay jitter and slot gaps drawn from [`Slots::dist`].
     /// Uniform slot gaps, without a distribution, stay random because the
-    /// kernel draws them outside the seeded generator. Kernels older than 6.6
-    /// lack `TCA_NETEM_PRNG_SEED` and ignore the seed.
+    /// kernel draws them outside the seeded generator. Applying a seed fails
+    /// on kernels before 6.6, since they lack `TCA_NETEM_PRNG_SEED`.
     pub seed: Option<u64>,
     /// Human-readable name, set by the preset constructors.
     ///
@@ -395,6 +406,61 @@ impl LinkCondition {
         self.label = Some(label);
         self
     }
+
+    /// Seeds an unseeded condition with its way's seed, derived from `lab_seed`.
+    pub(crate) fn or_way_seed(
+        self,
+        lab_seed: Option<u64>,
+        node: &str,
+        ifname: &str,
+        direction: LinkDirection,
+    ) -> Self {
+        match (self.seed, lab_seed) {
+            (None, Some(lab_seed)) => self.seed(way_seed(lab_seed, node, ifname, direction)),
+            _ => self,
+        }
+    }
+}
+
+/// Returns the seed of a single way of a link, see [`LabBuilder::seed`](crate::LabBuilder::seed).
+fn way_seed(lab_seed: u64, node: &str, ifname: &str, direction: LinkDirection) -> u64 {
+    let direction = match direction {
+        LinkDirection::Egress => "egress",
+        LinkDirection::Ingress => "ingress",
+        LinkDirection::Both => "both",
+    };
+    let hash = [node, ifname, direction]
+        .join("\0")
+        .bytes()
+        .fold(FNV_OFFSET, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+        });
+    seed2(lab_seed, hash)
+}
+
+/// Checks that the kernel applies netem seeds, as Linux 6.6 and later do.
+///
+/// # Errors
+///
+/// Returns an error if the kernel is older than 6.6.
+pub fn check_netem_seed() -> Result<()> {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .context("cannot read the kernel release")?;
+    let release = release.trim();
+    let version = kernel_version(release)
+        .with_context(|| format!("cannot parse the kernel release '{release}'"))?;
+    if version < NETEM_SEED_KERNEL {
+        bail!("kernel {release} ignores netem seeds, which need Linux 6.6 or later");
+    }
+    Ok(())
+}
+
+/// Returns the major and minor version of a kernel release such as `6.6.0-arch1`.
+fn kernel_version(release: &str) -> Option<(u32, u32)> {
+    let mut parts = release.split(['.', '-']);
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
 }
 
 impl<'de> Deserialize<'de> for LinkCondition {
@@ -695,8 +761,11 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
 /// # Errors
 ///
 /// Returns an error when the rate cap is `Some(0)`, which `tbf` cannot express,
-/// or when a `tc` command fails.
+/// when the kernel cannot apply the seed, or when a `tc` command fails.
 pub(crate) async fn apply_impair(ifname: &str, cond: LinkCondition) -> Result<()> {
+    if cond.seed.is_some() {
+        check_netem_seed()?;
+    }
     remove_qdisc(ifname).await;
     let qdisc = Qdisc::new(ifname);
     qdisc.add_netem_root(cond).await?;
@@ -1003,6 +1072,48 @@ mod tests {
         assert!(parse("condition = { in_order = true }").in_order);
         assert!(parse(r#"condition = { in_order = "true" }"#).in_order);
         assert!(!parse("condition = { latency_ms = 1 }").in_order);
+    }
+
+    #[test]
+    fn way_seeds_differ_per_way_and_keep_a_condition_seed() {
+        let seeded = |node, ifname, direction| {
+            LinkCondition::new()
+                .or_way_seed(Some(7), node, ifname, direction)
+                .seed
+        };
+        let up = seeded("client", "eth0", LinkDirection::Egress);
+        assert_eq!(up, seeded("client", "eth0", LinkDirection::Egress));
+        assert_ne!(up, seeded("client", "eth0", LinkDirection::Ingress));
+        assert_ne!(up, seeded("client", "eth1", LinkDirection::Egress));
+        assert_ne!(up, seeded("server", "eth0", LinkDirection::Egress));
+        assert_ne!(
+            up,
+            LinkCondition::new()
+                .or_way_seed(Some(8), "client", "eth0", LinkDirection::Egress)
+                .seed
+        );
+        let own = LinkCondition::new().seed(1);
+        assert_eq!(
+            own.or_way_seed(Some(7), "client", "eth0", LinkDirection::Egress)
+                .seed,
+            Some(1)
+        );
+        assert_eq!(
+            LinkCondition::new()
+                .or_way_seed(None, "client", "eth0", LinkDirection::Egress)
+                .seed,
+            None
+        );
+    }
+
+    #[test]
+    fn kernel_version_reads_major_and_minor() {
+        assert_eq!(kernel_version("6.6.0-arch1-1"), Some((6, 6)));
+        assert_eq!(kernel_version("5.15.0-91-generic"), Some((5, 15)));
+        assert_eq!(kernel_version("7.3"), Some((7, 3)));
+        assert_eq!(kernel_version("6-rc1"), None);
+        assert!(kernel_version("5.15.0").is_some_and(|v| v < NETEM_SEED_KERNEL));
+        assert!(kernel_version("6.6.0").is_some_and(|v| v >= NETEM_SEED_KERNEL));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, debug_span};
 
-pub use crate::qdisc::{DelayDist, LinkCondition, Slots};
+pub use crate::qdisc::{check_netem_seed, DelayDist, LinkCondition, Slots};
 use crate::{
     config::LabConfig,
     core::{
@@ -389,6 +389,7 @@ pub struct LabBuilder {
     ipv6_provisioning_mode: Ipv6ProvisioningMode,
     allow_real_root: bool,
     config: Option<LabConfig>,
+    seed: Option<u64>,
 }
 
 /// Where the lab writes event logs and state files.
@@ -540,6 +541,19 @@ impl LabBuilder {
         self
     }
 
+    /// Seeds every netem of the lab whose condition has no seed of its own.
+    ///
+    /// Each way of a link gets `seed` mixed with an FNV-1a hash of its node
+    /// name, interface name and direction, so the same topology draws the same
+    /// values in every run. A device interface's ingress is keyed by the
+    /// device and the interface, a router's downlink by the router and
+    /// `downlink`, and a region link's end by the region and its `vr-` veth.
+    /// [`build`](Self::build) fails on kernels before 6.6.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
     /// Applies a deployment profile that sets both DAD and v6 provisioning mode.
     pub fn ipv6_profile(mut self, profile: Ipv6Profile) -> Self {
         let (dad, provisioning) = profile.modes();
@@ -638,6 +652,9 @@ impl Lab {
         if !opts.allow_real_root {
             Self::refuse_real_root()?;
         }
+        if opts.seed.is_some() {
+            check_netem_seed()?;
+        }
         let config = opts.config.take();
         let pid = std::process::id();
         let pid_tag = pid % 9999 + 1;
@@ -668,6 +685,7 @@ impl Lab {
             private_cidr_v6: net6(Ipv6Addr::new(0xfd10, 0, 0, 0, 0, 0, 0, 0), 48),
             public_cidr_v6: net6(Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0), 48),
             span: lab_span,
+            seed: opts.seed,
         })
         .context("failed to create DNS entries directory")?;
 
@@ -774,6 +792,11 @@ impl Lab {
     /// Returns the unique resource prefix associated with this lab instance.
     pub fn prefix(&self) -> String {
         self.inner.core.lock().unwrap().cfg.prefix.to_string()
+    }
+
+    /// Returns the seed of the lab's netems, see [`LabBuilder::seed`].
+    pub fn seed(&self) -> Option<u64> {
+        self.inner.core.lock().unwrap().cfg.seed
     }
 
     /// Subscribe to the lab event stream.
@@ -1358,8 +1381,10 @@ impl Lab {
             if link.rate_mbit > 0 {
                 limits = limits.rate_mbit(link.rate_mbit);
             }
+            let seed = self.seed();
             let veth_a4 = veth_a.clone();
-            let limits_a = limits;
+            let limits_a = limits.or_way_seed(seed, &a.name, &veth_a, LinkDirection::Egress);
+            let limits = limits.or_way_seed(seed, &b.name, &veth_b, LinkDirection::Egress);
             let rt_a = netns.rt_handle_for(&s.a.ns)?;
             rt_a.spawn(async move { crate::qdisc::apply_impair(&veth_a4, limits_a).await })
                 .await
@@ -1626,7 +1651,11 @@ impl Lab {
         impair: Option<LinkCondition>,
     ) -> Result<()> {
         debug!(a = ?a, b = ?b, impair = ?impair, "lab: set_link_condition");
-        let (ns, ifname) = self.inner.core.lock().unwrap().resolve_link_target(a, b)?;
+        let ((node, ns, ifname), seed) = {
+            let inner = self.inner.core.lock().unwrap();
+            (inner.resolve_link_target(a, b)?, inner.cfg.seed)
+        };
+        let impair = impair.map(|c| c.or_way_seed(seed, &node, &ifname, LinkDirection::Egress));
         apply_or_remove_impair(&self.inner.netns, &ns, &ifname, impair).await?;
         Ok(())
     }
