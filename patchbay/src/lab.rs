@@ -21,6 +21,7 @@ use tracing::{debug, debug_span, warn};
 pub use crate::qdisc::{DelayDist, LinkCondition, QdiscStats, Slots};
 use crate::{
     config::LabConfig,
+    container::ContainerConfig,
     core::{
         self, CoreConfig, DeviceData, DownstreamPool, NetworkCore, NodeId, RouterData,
         RA_DEFAULT_ENABLED, RA_DEFAULT_INTERVAL_SECS, RA_DEFAULT_LIFETIME_SECS,
@@ -273,17 +274,6 @@ impl Drop for LabDropGuard {
     }
 }
 
-/// Fails if a live container in `containers` has this name.
-fn ensure_container_name_free(
-    containers: &HashMap<String, crate::container::ContainerEntry>,
-    name: &str,
-) -> Result<()> {
-    if containers.get(name).is_some_and(|entry| entry.is_alive()) {
-        bail!("a container named '{name}' already exists in the lab");
-    }
-    Ok(())
-}
-
 impl LabInner {
     /// Removes a device, see [`Lab::remove_device`].
     pub(crate) fn remove_device(&self, id: NodeId) -> Result<()> {
@@ -324,66 +314,6 @@ impl LabInner {
         thread
             .join()
             .map_err(|_| anyhow!("the link deletion panicked"))?
-    }
-
-    /// Adds a started container to the registry under `name`.
-    ///
-    /// Fails if a live container has this name, or if `device` or the lab is
-    /// gone. The caller then removes the container, which no later removal
-    /// would see.
-    pub(crate) fn register_container(
-        &self,
-        name: &str,
-        device: NodeId,
-        container: &Arc<crate::container::ContainerInner>,
-    ) -> Result<()> {
-        // Checked under the registry lock: `remove_device` and the lab drop
-        // remove the device or cancel first, and drain the registry after.
-        let mut containers = self.containers.lock().expect("poisoned");
-        if self.core.lock().expect("poisoned").device(device).is_none() {
-            bail!("the device of container '{name}' was removed");
-        }
-        if self.cancel.is_cancelled() {
-            bail!("the lab of container '{name}' was dropped");
-        }
-        containers.retain(|_, entry| entry.is_alive());
-        ensure_container_name_free(&containers, name)?;
-        containers.insert(
-            name.to_string(),
-            crate::container::ContainerEntry {
-                device,
-                container: Arc::clone(container),
-            },
-        );
-        Ok(())
-    }
-
-    /// Fails if a live container has this name.
-    pub(crate) fn ensure_container_name_free(&self, name: &str) -> Result<()> {
-        ensure_container_name_free(&self.containers.lock().expect("poisoned"), name)
-    }
-
-    /// Removes the containers that `filter` selects from the registry.
-    ///
-    /// The removal runs after the registry lock is released.
-    fn remove_containers(&self, filter: impl Fn(&crate::container::ContainerEntry) -> bool) {
-        let removed: Vec<_> = self
-            .containers
-            .lock()
-            .expect("poisoned")
-            .extract_if(|_, entry| filter(entry))
-            .collect();
-        for (_, entry) in removed {
-            entry.remove();
-        }
-    }
-
-    /// Removes a device whose build failed or was cancelled.
-    pub(crate) fn forget_device(&self, id: NodeId) {
-        if let Ok(dev) = self.core.lock().expect("poisoned").remove_device(id) {
-            // A cancelled build may have created the namespace.
-            self.netns.remove_worker(&dev.ns);
-        }
     }
 
     /// Returns a cloned tokio runtime handle for the given namespace.
@@ -1014,7 +944,7 @@ impl Lab {
             name: String,
             default_via: Option<String>,
             ifaces: Vec<(String, NodeId, Option<LinkCondition>)>,
-            container: Option<crate::config::ContainerConfig>,
+            container: Option<ContainerConfig>,
         }
 
         let dev_data: Vec<ParsedDev> = {
@@ -1043,18 +973,7 @@ impl Lab {
                             .map_err(|_| anyhow!("device '{}' count out of range", dev_name))?
                     }
                 };
-                let container: Option<crate::config::ContainerConfig> = dev_table
-                    .get("container")
-                    .map(|v| v.clone().try_into())
-                    .transpose()
-                    .map_err(|e: toml::de::Error| {
-                        anyhow!("device '{}' invalid container: {}", dev_name, e)
-                    })?;
-                // Check the volume specs now, before any device is wired.
-                for spec in container.iter().flat_map(|c| &c.volumes) {
-                    crate::container::parse_volume(spec)
-                        .with_context(|| format!("device '{dev_name}' invalid container"))?;
-                }
+                let container = ContainerConfig::from_device_table(dev_name, dev_table)?;
                 // Interface sub-tables: table-valued keys, excluding device-level keys.
                 let mut iface_keys: Vec<&String> = dev_table
                     .keys()
@@ -1136,15 +1055,12 @@ impl Lab {
             if let Some(via) = dev.default_via {
                 builder = builder.default_via(&via);
             }
-            let Some(container) = dev.container else {
-                builder.build().await?;
-                continue;
-            };
-            crate::ContainerBuilder::new(&dev.name, builder, &container.image)
-                .config(&container)
-                .build()
-                .await
-                .with_context(|| format!("start container for device '{}'", dev.name))?;
+            match dev.container {
+                None => {
+                    builder.build().await?;
+                }
+                Some(container) => container.build(&dev.name, builder).await?,
+            }
         }
 
         Ok(())
@@ -1226,47 +1142,6 @@ impl Lab {
             provisioning_mode: None,
             result: Ok(()),
         }
-    }
-
-    /// Returns a builder for a device that runs an OCI image with podman.
-    ///
-    /// Wire it like a device, then call
-    /// [`build`](crate::ContainerBuilder::build). See
-    /// [`Container`](crate::Container) for its lifetime and the host
-    /// requirements.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # use patchbay::Lab;
-    /// # async fn f(lab: Lab, net_id: patchbay::NodeId) -> anyhow::Result<()> {
-    /// let db = lab
-    ///     .add_container("db", "docker.io/library/postgres:16")
-    ///     .uplink(net_id)
-    ///     .env("POSTGRES_PASSWORD", "test")
-    ///     .ready_tcp(5432)
-    ///     .build()
-    ///     .await?;
-    /// # let _ = db;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn add_container(&self, name: &str, image: impl Into<String>) -> crate::ContainerBuilder {
-        crate::ContainerBuilder::new(name, self.add_device(name), image)
-    }
-
-    /// Pulls a container image if it is missing.
-    ///
-    /// A build pulls a missing image itself, but not from inside a lab
-    /// namespace such as a device task. Pull such images here first, or pull
-    /// to keep the download time out of a test.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the pull fails, or if the image is missing and this
-    /// runs inside a lab namespace.
-    pub async fn pull_image(&self, image: &str) -> Result<()> {
-        crate::container::ensure_image(image, crate::PullPolicy::Missing).await
     }
 
     // ── removal ──────────────────────────────────────────────────────────
@@ -1874,19 +1749,6 @@ impl Lab {
             d.ns.clone(),
             Arc::clone(&self.inner.0),
         ))
-    }
-
-    /// Looks up a container by its name in the lab.
-    ///
-    /// Returns `None` for a stopped or removed container. A container from a
-    /// config or [`add_container`](Self::add_container) has its device's name.
-    pub fn container_by_name(&self, name: &str) -> Option<crate::Container> {
-        let (device, inner) = {
-            let containers = self.inner.containers.lock().expect("poisoned");
-            let entry = containers.get(name)?;
-            (entry.device, entry.live()?)
-        };
-        Some(crate::Container::from_parts(self.device(device)?, inner))
     }
 
     /// Looks up a router by name and returns a handle.

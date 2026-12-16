@@ -3,7 +3,7 @@
 //! podman runs in a user namespace nested in patchbay's, see [`PodmanUserns`].
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::{OsStr, OsString},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     os::{
@@ -31,6 +31,7 @@ use tracing::{debug, warn};
 
 use crate::{
     device::DeviceBuilder,
+    lab::LabInner,
     userns::{read_id_map, IdMapLine},
     Device,
 };
@@ -99,6 +100,94 @@ impl Mount {
             }
             Mount::Tmpfs { container } => ["--tmpfs".to_string(), container.clone()],
         }
+    }
+}
+
+impl crate::Lab {
+    /// Returns a builder for a device that runs an OCI image with podman.
+    ///
+    /// Wire it like a device, then call
+    /// [`build`](ContainerBuilder::build). See
+    /// [`Container`](crate::Container) for its lifetime and the host
+    /// requirements.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use patchbay::Lab;
+    /// # async fn f(lab: Lab, net_id: patchbay::NodeId) -> anyhow::Result<()> {
+    /// let db = lab
+    ///     .add_container("db", "docker.io/library/postgres:16")
+    ///     .uplink(net_id)
+    ///     .env("POSTGRES_PASSWORD", "test")
+    ///     .ready_tcp(5432)
+    ///     .build()
+    ///     .await?;
+    /// # let _ = db;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn add_container(&self, name: &str, image: impl Into<String>) -> ContainerBuilder {
+        ContainerBuilder::new(name, self.add_device(name), image)
+    }
+
+    /// Pulls a container image if it is missing.
+    ///
+    /// A build pulls a missing image itself, but not from inside a lab
+    /// namespace such as a device task. Pull such images here first, or pull
+    /// to keep the download time out of a test.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pull fails, or if the image is missing and this
+    /// runs inside a lab namespace.
+    pub async fn pull_image(&self, image: &str) -> Result<()> {
+        ensure_image(image, PullPolicy::Missing).await
+    }
+
+    /// Looks up a container by its name in the lab.
+    ///
+    /// Returns `None` for a stopped or removed container. A container from a
+    /// config or [`add_container`](Self::add_container) has its device's name.
+    pub fn container_by_name(&self, name: &str) -> Option<Container> {
+        let (device, inner) = {
+            let containers = self.inner.containers.lock().expect("poisoned");
+            let entry = containers.get(name)?;
+            (entry.device, entry.live()?)
+        };
+        Some(Container::from_parts(self.device(device)?, inner))
+    }
+}
+
+impl Device {
+    /// Returns a builder for a container that joins this device.
+    ///
+    /// The container shares the device's network namespace, so code in the
+    /// device reaches it on `127.0.0.1`. `name` is its name in the lab, for
+    /// [`Lab::container_by_name`](crate::Lab::container_by_name), and must be
+    /// unique among the lab's containers. See [`Container`](crate::Container)
+    /// for its lifetime.
+    ///
+    /// The build sets `ip_unprivileged_port_start` and `ping_group_range` in
+    /// the device, so that container root can bind low ports and ping. They
+    /// apply to the device's own processes too.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn f(device: patchbay::Device) -> anyhow::Result<()> {
+    /// let redis = device
+    ///     .add_container("redis", "docker.io/library/redis:7-alpine")
+    ///     .ready_tcp(6379)
+    ///     .build()
+    ///     .await?;
+    /// // Code in `device` reaches redis on 127.0.0.1:6379.
+    /// # let _ = redis;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn add_container(&self, name: &str, image: impl Into<String>) -> ContainerBuilder {
+        ContainerBuilder::attach(name, self.clone(), image)
     }
 }
 
@@ -337,7 +426,7 @@ impl ContainerBuilder {
     }
 
     /// Applies a `[device.<name>.container]` table.
-    pub(crate) fn config(mut self, config: &crate::config::ContainerConfig) -> Self {
+    pub(crate) fn config(mut self, config: &ContainerConfig) -> Self {
         self = self.args(config.args.iter().cloned()).pull(config.pull);
         if let Some(entrypoint) = &config.entrypoint {
             self = self.entrypoint(entrypoint.iter().cloned());
@@ -398,7 +487,7 @@ impl ContainerBuilder {
         ensure_watcher()?;
         let lab = match &target {
             Target::NewDevice(builder) => &builder.inner,
-            Target::Existing(device) => device.lab(),
+            Target::Existing(device) => &device.lab,
         };
         lab.ensure_container_name_free(&name)?;
         let device = match target {
@@ -420,7 +509,7 @@ impl ContainerBuilder {
 
 /// Removes the new device of a container build that fails, is cancelled, or never runs.
 struct DeviceGuard {
-    lab: Arc<crate::lab::LabInner>,
+    lab: Arc<LabInner>,
     /// `None` once the build succeeded.
     id: Option<crate::NodeId>,
     /// Whether [`DeviceBuilder::build`] succeeded.
@@ -452,6 +541,74 @@ pub(crate) fn parse_volume(spec: &str) -> Result<(&str, &str, bool)> {
             Ok((host, container, mode == "ro"))
         }
         _ => bail!("invalid volume '{spec}', expected 'host:container[:ro|:rw]'"),
+    }
+}
+
+/// Container table of a device, `[device.<name>.container]`.
+///
+/// A device with this table runs the image as a container, see
+/// [`Lab::add_container`](crate::Lab::add_container). The fields map to the
+/// methods of [`ContainerBuilder`](crate::ContainerBuilder).
+#[derive(serde::Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ContainerConfig {
+    /// OCI image reference, for example `"docker.io/library/nginx:alpine"`.
+    pub image: String,
+    /// Replaces the image's entrypoint. An empty list clears it.
+    #[serde(default)]
+    pub entrypoint: Option<Vec<String>>,
+    /// Arguments of the container's command, after the image name.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment variables inside the container.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Bind mounts as `"host:container[:ro|:rw]"`.
+    #[serde(default)]
+    pub volumes: Vec<String>,
+    /// Paths inside the container to mount a fresh tmpfs at.
+    #[serde(default)]
+    pub tmpfs: Vec<String>,
+    /// Extra flags for `podman run`, before the image name.
+    #[serde(default)]
+    pub run_args: Vec<String>,
+    /// When to pull the image. Defaults to `"missing"`.
+    #[serde(default)]
+    pub pull: PullPolicy,
+    /// TCP port that must accept a connection before the lab is ready.
+    #[serde(default, deserialize_with = "crate::config::coerce::opt_num_or_string")]
+    pub ready_tcp: Option<u16>,
+    /// How long to wait for `ready_tcp`, in seconds. Defaults to 30.
+    #[serde(default, deserialize_with = "crate::config::coerce::opt_num_or_string")]
+    pub ready_timeout_secs: Option<u64>,
+}
+
+impl ContainerConfig {
+    /// Parses the `container` table of a device in a lab config, if it has one.
+    ///
+    /// Also checks the volume specs, so that a bad one fails before any device
+    /// is wired.
+    pub(crate) fn from_device_table(dev_name: &str, table: &toml::Table) -> Result<Option<Self>> {
+        let Some(value) = table.get("container") else {
+            return Ok(None);
+        };
+        let config: Self = value.clone().try_into().map_err(|e: toml::de::Error| {
+            anyhow!("device '{}' invalid container: {}", dev_name, e)
+        })?;
+        for spec in &config.volumes {
+            parse_volume(spec).with_context(|| format!("device '{dev_name}' invalid container"))?;
+        }
+        Ok(Some(config))
+    }
+
+    /// Builds the device named `name` and starts the container in it.
+    pub(crate) async fn build(&self, name: &str, device: DeviceBuilder) -> Result<()> {
+        ContainerBuilder::new(name, device, &self.image)
+            .config(self)
+            .build()
+            .await
+            .with_context(|| format!("start container for device '{name}'"))?;
+        Ok(())
     }
 }
 
@@ -500,7 +657,7 @@ async fn run(
     // Fails for a parallel build of the same name, or if the device or the
     // lab went away. Dropping `container` then removes it.
     device
-        .lab()
+        .lab
         .register_container(lab_name, device.id(), &container.inner)?;
     Ok(container)
 }
@@ -535,7 +692,7 @@ fn sanitize_name(raw: &str) -> String {
 /// podman's mount namespace has no DNS overlay, see [`PodmanUserns`]. Paths
 /// that `spec` mounts itself are skipped.
 fn device_dns_files(device: &Device, spec: &RunSpec) -> Vec<Mount> {
-    let core = device.lab().core.lock().expect("poisoned");
+    let core = device.lab.core.lock().expect("poisoned");
     [
         (core.dns.hosts_path_for(device.id()), "/etc/hosts"),
         (core.dns.resolv_path(), "/etc/resolv.conf"),
@@ -1100,6 +1257,79 @@ impl ContainerEntry {
     }
 }
 
+/// Fails if a live container in `containers` has this name.
+fn ensure_container_name_free(
+    containers: &HashMap<String, ContainerEntry>,
+    name: &str,
+) -> Result<()> {
+    if containers.get(name).is_some_and(|entry| entry.is_alive()) {
+        bail!("a container named '{name}' already exists in the lab");
+    }
+    Ok(())
+}
+
+impl LabInner {
+    /// Adds a started container to the registry under `name`.
+    ///
+    /// Fails if a live container has this name, or if `device` or the lab is
+    /// gone. The caller then removes the container, which no later removal
+    /// would see.
+    pub(crate) fn register_container(
+        &self,
+        name: &str,
+        device: crate::NodeId,
+        container: &Arc<ContainerInner>,
+    ) -> Result<()> {
+        // Checked under the registry lock: `remove_device` and the lab drop
+        // remove the device or cancel first, and drain the registry after.
+        let mut containers = self.containers.lock().expect("poisoned");
+        if self.core.lock().expect("poisoned").device(device).is_none() {
+            bail!("the device of container '{name}' was removed");
+        }
+        if self.cancel.is_cancelled() {
+            bail!("the lab of container '{name}' was dropped");
+        }
+        containers.retain(|_, entry| entry.is_alive());
+        ensure_container_name_free(&containers, name)?;
+        containers.insert(
+            name.to_string(),
+            ContainerEntry {
+                device,
+                container: Arc::clone(container),
+            },
+        );
+        Ok(())
+    }
+
+    /// Fails if a live container has this name.
+    pub(crate) fn ensure_container_name_free(&self, name: &str) -> Result<()> {
+        ensure_container_name_free(&self.containers.lock().expect("poisoned"), name)
+    }
+
+    /// Removes the containers that `filter` selects from the registry.
+    ///
+    /// The removal runs after the registry lock is released.
+    pub(crate) fn remove_containers(&self, filter: impl Fn(&ContainerEntry) -> bool) {
+        let removed: Vec<_> = self
+            .containers
+            .lock()
+            .expect("poisoned")
+            .extract_if(|_, entry| filter(entry))
+            .collect();
+        for (_, entry) in removed {
+            entry.remove();
+        }
+    }
+
+    /// Removes a device whose build failed or was cancelled.
+    pub(crate) fn forget_device(&self, id: crate::NodeId) {
+        if let Ok(dev) = self.core.lock().expect("poisoned").remove_device(id) {
+            // A cancelled build may have created the namespace.
+            self.netns.remove_worker(&dev.ns);
+        }
+    }
+}
+
 /// A container running as a lab device.
 ///
 /// A container runs an OCI image in a device's network namespace, so other
@@ -1261,7 +1491,7 @@ impl Container {
             self.inner.removed.store(false, Ordering::Release);
         } else if self.inner.owns_device {
             // Fails only if the device is gone already.
-            let _ = self.device.lab().remove_device(self.device.id());
+            let _ = self.device.lab.remove_device(self.device.id());
         }
         result
     }
@@ -2197,11 +2427,11 @@ mod tests {
 
         lab.remove_device(removed.id())?;
         let registered = removed
-            .lab()
+            .lab
             .register_container("c", removed.id(), &container);
         assert!(registered.is_err(), "registered on a removed device");
 
-        let lab_inner = Arc::clone(kept.lab());
+        let lab_inner = Arc::clone(&kept.lab);
         drop(lab);
         let registered = lab_inner.register_container("c", kept.id(), &container);
         assert!(registered.is_err(), "registered after the lab dropped");
@@ -2213,5 +2443,78 @@ mod tests {
         assert_eq!(sanitize_name("lab-p1/c0"), "lab-p1-c0");
         assert_eq!(sanitize_name("ok_name.1-2"), "ok_name.1-2");
         assert_eq!(sanitize_name("a b:c"), "a-b-c");
+    }
+
+    fn parse_config(text: &str) -> Result<ContainerConfig, toml::de::Error> {
+        toml::from_str(text)
+    }
+
+    #[test]
+    fn container_config_parses_all_keys() {
+        let cfg = parse_config(
+            r#"
+            image = "img"
+            entrypoint = ["/bin/sh", "-c"]
+            args = ["a"]
+            env = { A = "1" }
+            volumes = ["/a:/b:rw"]
+            tmpfs = ["/t"]
+            run_args = ["--x"]
+            pull = "never"
+            ready_tcp = 80
+            ready_timeout_secs = 5
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.pull, PullPolicy::Never);
+        assert_eq!(
+            cfg.entrypoint.as_deref(),
+            Some(&["/bin/sh".to_string(), "-c".to_string()][..])
+        );
+        assert_eq!(cfg.env["A"], "1");
+        assert_eq!(cfg.ready_tcp, Some(80));
+        assert_eq!(cfg.ready_timeout_secs, Some(5));
+    }
+
+    #[test]
+    fn container_config_defaults() {
+        let cfg = parse_config(r#"image = "img""#).unwrap();
+        assert_eq!(cfg.pull, PullPolicy::Missing);
+        assert_eq!(cfg.entrypoint, None);
+        assert_eq!(cfg.ready_tcp, None);
+        assert_eq!(cfg.ready_timeout_secs, None);
+    }
+
+    /// Matrix substitution produces strings, so numeric fields accept them.
+    #[test]
+    fn container_config_numbers_accept_strings() {
+        let cfg = parse_config(
+            r#"
+            image = "img"
+            ready_tcp = "8080"
+            ready_timeout_secs = "60"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.ready_tcp, Some(8080));
+        assert_eq!(cfg.ready_timeout_secs, Some(60));
+        let cfg = parse_config("image = \"img\"\nready_tcp = \"\"").unwrap();
+        assert_eq!(cfg.ready_tcp, None);
+        // The errors name the type.
+        for value in ["\"http\"", "70000", "-1", "80.0", "true"] {
+            let err = parse_config(&format!("image = \"img\"\nready_tcp = {value}")).unwrap_err();
+            assert!(err.to_string().contains("u16"), "{value}: {err}");
+        }
+    }
+
+    #[test]
+    fn container_config_rejects_bad_input() {
+        let err = parse_config("image = \"img\"\nports = [80]").unwrap_err();
+        assert!(err.to_string().contains("unknown field `ports`"), "{err}");
+        let err = parse_config("image = \"img\"\nenv = { A = 1 }").unwrap_err();
+        assert!(err.to_string().contains("expected a string"), "{err}");
+        let err = parse_config("image = \"img\"\npull = \"Never\"").unwrap_err();
+        assert!(err.to_string().contains("unknown variant"), "{err}");
+        assert!(parse_config("args = []").is_err());
     }
 }

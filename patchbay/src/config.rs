@@ -1,10 +1,10 @@
 //! TOML configuration structures used by [`crate::Lab::load`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use crate::{IpSupport, Nat, NatV6Mode, PullPolicy};
+use crate::{IpSupport, Nat, NatV6Mode};
 
 /// Parsed lab configuration from TOML.
 #[derive(Deserialize, Clone, Default)]
@@ -74,45 +74,6 @@ impl RouterConfig {
             ra_lifetime_secs: None,
         }
     }
-}
-
-/// Container table of a device, `[device.<name>.container]`.
-///
-/// A device with this table runs the image as a container, see
-/// [`Lab::add_container`](crate::Lab::add_container). The fields map to the
-/// methods of [`ContainerBuilder`](crate::ContainerBuilder).
-#[derive(Deserialize, Clone, Debug)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ContainerConfig {
-    /// OCI image reference, for example `"docker.io/library/nginx:alpine"`.
-    pub image: String,
-    /// Replaces the image's entrypoint. An empty list clears it.
-    #[serde(default)]
-    pub entrypoint: Option<Vec<String>>,
-    /// Arguments of the container's command, after the image name.
-    #[serde(default)]
-    pub args: Vec<String>,
-    /// Environment variables inside the container.
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-    /// Bind mounts as `"host:container[:ro|:rw]"`.
-    #[serde(default)]
-    pub volumes: Vec<String>,
-    /// Paths inside the container to mount a fresh tmpfs at.
-    #[serde(default)]
-    pub tmpfs: Vec<String>,
-    /// Extra flags for `podman run`, before the image name.
-    #[serde(default)]
-    pub run_args: Vec<String>,
-    /// When to pull the image. Defaults to `"missing"`.
-    #[serde(default)]
-    pub pull: PullPolicy,
-    /// TCP port that must accept a connection before the lab is ready.
-    #[serde(default, deserialize_with = "coerce::opt_num_or_string")]
-    pub ready_tcp: Option<u16>,
-    /// How long to wait for `ready_tcp`, in seconds. Defaults to 30.
-    #[serde(default, deserialize_with = "coerce::opt_num_or_string")]
-    pub ready_timeout_secs: Option<u64>,
 }
 
 /// Serde helpers that accept a number or a bool, or its string form.
@@ -206,83 +167,5 @@ pub(crate) mod coerce {
         fn visit_some<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
             de.deserialize_any(self)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parse(text: &str) -> Result<ContainerConfig, toml::de::Error> {
-        toml::from_str(text)
-    }
-
-    #[test]
-    fn container_config_parses_all_keys() {
-        let cfg = parse(
-            r#"
-            image = "img"
-            entrypoint = ["/bin/sh", "-c"]
-            args = ["a"]
-            env = { A = "1" }
-            volumes = ["/a:/b:rw"]
-            tmpfs = ["/t"]
-            run_args = ["--x"]
-            pull = "never"
-            ready_tcp = 80
-            ready_timeout_secs = 5
-            "#,
-        )
-        .unwrap();
-        assert_eq!(cfg.pull, PullPolicy::Never);
-        assert_eq!(
-            cfg.entrypoint.as_deref(),
-            Some(&["/bin/sh".to_string(), "-c".to_string()][..])
-        );
-        assert_eq!(cfg.env["A"], "1");
-        assert_eq!(cfg.ready_tcp, Some(80));
-        assert_eq!(cfg.ready_timeout_secs, Some(5));
-    }
-
-    #[test]
-    fn container_config_defaults() {
-        let cfg = parse(r#"image = "img""#).unwrap();
-        assert_eq!(cfg.pull, PullPolicy::Missing);
-        assert_eq!(cfg.entrypoint, None);
-        assert_eq!(cfg.ready_tcp, None);
-        assert_eq!(cfg.ready_timeout_secs, None);
-    }
-
-    /// Matrix substitution produces strings, so numeric fields accept them.
-    #[test]
-    fn container_config_numbers_accept_strings() {
-        let cfg = parse(
-            r#"
-            image = "img"
-            ready_tcp = "8080"
-            ready_timeout_secs = "60"
-            "#,
-        )
-        .unwrap();
-        assert_eq!(cfg.ready_tcp, Some(8080));
-        assert_eq!(cfg.ready_timeout_secs, Some(60));
-        let cfg = parse("image = \"img\"\nready_tcp = \"\"").unwrap();
-        assert_eq!(cfg.ready_tcp, None);
-        // The errors name the type.
-        for value in ["\"http\"", "70000", "-1", "80.0", "true"] {
-            let err = parse(&format!("image = \"img\"\nready_tcp = {value}")).unwrap_err();
-            assert!(err.to_string().contains("u16"), "{value}: {err}");
-        }
-    }
-
-    #[test]
-    fn container_config_rejects_bad_input() {
-        let err = parse("image = \"img\"\nports = [80]").unwrap_err();
-        assert!(err.to_string().contains("unknown field `ports`"), "{err}");
-        let err = parse("image = \"img\"\nenv = { A = 1 }").unwrap_err();
-        assert!(err.to_string().contains("expected a string"), "{err}");
-        let err = parse("image = \"img\"\npull = \"Never\"").unwrap_err();
-        assert!(err.to_string().contains("unknown variant"), "{err}");
-        assert!(parse("args = []").is_err());
     }
 }
