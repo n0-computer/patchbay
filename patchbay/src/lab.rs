@@ -30,6 +30,7 @@ use crate::{
     iface::IfaceConfig,
     netlink::Netlink,
     nft::{apply_or_remove_impair, qdisc_stats_in},
+    qdisc::Way,
     router::{Router, RouterBuilder},
     wiring::{self, setup_root_ns_async, setup_router_async, RouterSetupData},
 };
@@ -1381,10 +1382,13 @@ impl Lab {
             if link.rate_mbit > 0 {
                 limits = limits.rate_mbit(link.rate_mbit);
             }
-            let seed = self.seed();
+            let (seeds_a, seeds_b) = {
+                let core = self.inner.core.lock().expect("poisoned");
+                (core.way_seeds(&a.name), core.way_seeds(&b.name))
+            };
             let veth_a4 = veth_a.clone();
-            let limits_a = limits.or_way_seed(seed, &a.name, &veth_a, LinkDirection::Egress);
-            let limits = limits.or_way_seed(seed, &b.name, &veth_b, LinkDirection::Egress);
+            let limits_a = seeds_a.seed(limits, &veth_a, Way::Egress);
+            let limits = seeds_b.seed(limits, &veth_b, Way::Egress);
             let rt_a = netns.rt_handle_for(&s.a.ns)?;
             rt_a.spawn(async move { crate::qdisc::apply_impair(&veth_a4, limits_a).await })
                 .await
@@ -1651,11 +1655,12 @@ impl Lab {
         impair: Option<LinkCondition>,
     ) -> Result<()> {
         debug!(a = ?a, b = ?b, impair = ?impair, "lab: set_link_condition");
-        let ((node, ns, ifname), seed) = {
-            let inner = self.inner.core.lock().unwrap();
-            (inner.resolve_link_target(a, b)?, inner.cfg.seed)
+        let (seeds, ns, ifname) = {
+            let inner = self.inner.core.lock().expect("poisoned");
+            let (node, ns, ifname) = inner.resolve_link_target(a, b)?;
+            (inner.way_seeds(&node), ns, ifname)
         };
-        let impair = impair.map(|c| c.or_way_seed(seed, &node, &ifname, LinkDirection::Egress));
+        let impair = impair.map(|c| seeds.seed(c, &ifname, Way::Egress));
         apply_or_remove_impair(&self.inner.netns, &ns, &ifname, impair).await?;
         Ok(())
     }

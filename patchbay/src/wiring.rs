@@ -18,7 +18,8 @@ use crate::{
         apply_firewall, apply_icmp_frag_block, apply_impair_in, apply_nat_for_router, apply_nat_v6,
         nptv6_wan_prefix, run_nft_in,
     },
-    Ipv6DadMode, Ipv6ProvisioningMode, LinkDirection, NatV6Mode,
+    qdisc::Way,
+    Ipv6DadMode, Ipv6ProvisioningMode, NatV6Mode,
 };
 
 // ─────────────────────────────────────────────
@@ -735,7 +736,7 @@ async fn wire_dummy_async(netns: &Arc<netns::NetnsManager>, build: &IfaceBuild) 
         }
     })
     .await?;
-    if let Some(cond) = build.condition(LinkDirection::Egress) {
+    if let Some(cond) = build.condition(Way::Egress) {
         apply_impair_in(netns, &build.dev_ns, &build.ifname, cond).await?;
     }
     Ok(())
@@ -819,10 +820,10 @@ pub(crate) async fn wire_iface_async(
     })
     .await?;
 
-    if let Some(cond) = dev.condition(LinkDirection::Egress) {
+    if let Some(cond) = dev.condition(Way::Egress) {
         apply_impair_in(netns, &dev.dev_ns, &dev.ifname, cond).await?;
     }
-    if let Some(cond) = dev.condition(LinkDirection::Ingress) {
+    if let Some(cond) = dev.condition(Way::Ingress) {
         let gw_ifname: Arc<str> = format!("v{}", dev.idx).into();
         apply_impair_in(netns, &dev.gw_ns, &gw_ifname, cond).await?;
     }

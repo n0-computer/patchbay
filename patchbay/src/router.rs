@@ -20,13 +20,14 @@ use crate::{
     device::record_metric,
     event::{LabEventKind, RouterState},
     firewall::{Firewall, FirewallConfigBuilder},
-    lab::{Ipv6ProvisioningMode, LabInner, LinkCondition, LinkDirection, QdiscStats},
+    lab::{Ipv6ProvisioningMode, LabInner, LinkCondition, QdiscStats},
     nat::{ConntrackTimeouts, IpSupport, Nat, NatConfig, NatV6Mode},
     netlink::Netlink,
     nft::{
         apply_firewall, apply_nat_for_router, apply_nat_v6, apply_or_remove_impair, qdisc_stats_in,
         remove_firewall, run_nft_in,
     },
+    qdisc::Way,
     wiring::{self, setup_router_async, RouterSetupData},
 };
 
@@ -643,9 +644,13 @@ impl Router {
             .lab
             .with_router(self.id, |r| r.downlink_bridge.clone())
             .ok_or_else(|| anyhow!("router removed"))?;
-        let seed = self.lab.core.lock().expect("poisoned").cfg.seed;
-        let seeded =
-            impair.map(|c| c.or_way_seed(seed, &self.name, "downlink", LinkDirection::Egress));
+        let seeds = self
+            .lab
+            .core
+            .lock()
+            .expect("poisoned")
+            .way_seeds(&self.name);
+        let seeded = impair.map(|c| seeds.seed(c, "downlink", Way::Egress));
         apply_or_remove_impair(&self.lab.netns, &self.ns, &bridge, seeded).await?;
         self.lab.emit(LabEventKind::DownlinkConditionChanged {
             router: self.name.to_string(),

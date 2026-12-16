@@ -14,8 +14,9 @@ use ipnet::{Ipv4Net, Ipv6Net};
 
 use crate::{
     nft::nptv6_wan_prefix,
+    qdisc::{Way, WaySeeds},
     wiring::{add_host, link_local_from_seed, seed2, seed3},
-    Firewall, IpSupport, Ipv6ProvisioningMode, LinkCondition, LinkDirection, NatConfig, NatV6Mode,
+    Firewall, IpSupport, Ipv6ProvisioningMode, LinkCondition, NatConfig, NatV6Mode,
 };
 
 pub(crate) const RA_DEFAULT_ENABLED: bool = true;
@@ -404,18 +405,17 @@ pub(crate) struct IfaceBuild {
     pub(crate) ifname: Arc<str>,
     pub(crate) is_default: bool,
     pub(crate) idx: u64,
-    pub(crate) dev_name: Arc<str>,
-    pub(crate) lab_seed: Option<u64>,
+    pub(crate) seeds: WaySeeds,
 }
 
 impl IfaceBuild {
-    /// Returns the condition of `direction`, seeded from the lab's seed if it has no seed.
-    pub(crate) fn condition(&self, direction: LinkDirection) -> Option<LinkCondition> {
-        let condition = match direction {
-            LinkDirection::Ingress => self.ingress,
-            LinkDirection::Egress | LinkDirection::Both => self.egress,
+    /// Returns the condition of `way`, seeded from the lab's seed if it has no seed.
+    pub(crate) fn condition(&self, way: Way) -> Option<LinkCondition> {
+        let condition = match way {
+            Way::Egress => self.egress,
+            Way::Ingress => self.ingress,
         }?;
-        Some(condition.or_way_seed(self.lab_seed, &self.dev_name, &self.ifname, direction))
+        Some(self.seeds.seed(condition, &self.ifname, way))
     }
 }
 
@@ -702,6 +702,11 @@ impl NetworkCore {
     /// Returns switch data for `id`.
     pub(crate) fn switch(&self, id: NodeId) -> Option<&Switch> {
         self.switches.get(&id)
+    }
+
+    /// Returns the seeds of the ways of `node`'s links, derived from the lab's seed.
+    pub(crate) fn way_seeds(&self, node: &Arc<str>) -> WaySeeds {
+        WaySeeds::new(self.cfg.seed, node.clone())
     }
 
     /// Returns the gateway router namespace and the name of the router-side
@@ -1072,8 +1077,7 @@ impl NetworkCore {
             ifname: ifname.into(),
             is_default: false,
             idx: iface.idx,
-            dev_name: dev.name.clone(),
-            lab_seed: self.cfg.seed,
+            seeds: self.way_seeds(&dev.name),
         };
         Ok(AddIfaceSetup {
             iface_build,
@@ -1152,8 +1156,7 @@ impl NetworkCore {
             ifname: ifname.into(),
             is_default,
             idx: old_idx,
-            dev_name: dev.name.clone(),
-            lab_seed: self.cfg.seed,
+            seeds: self.way_seeds(&dev.name),
         };
         Ok(ReplugIfaceSetup {
             iface_build,

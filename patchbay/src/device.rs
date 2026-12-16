@@ -15,9 +15,10 @@ use tracing::Instrument as _;
 use crate::{
     core::{self, IfaceBuild, NodeId},
     event::{DeviceState, IfaceSnapshot, LabEventKind},
-    lab::{Ipv6ProvisioningMode, LabInner, LinkDirection},
+    lab::{Ipv6ProvisioningMode, LabInner},
     netlink::Netlink,
     nft::apply_or_remove_impair,
+    qdisc::Way,
     wiring::{self, setup_device_async, DeviceSetupData},
 };
 
@@ -284,7 +285,7 @@ impl Device {
                 dev.ns.clone(),
                 iface
                     .egress
-                    .map(|c| c.or_way_seed(inner.cfg.seed, &dev.name, to, LinkDirection::Egress)),
+                    .map(|c| inner.way_seeds(&dev.name).seed(c, to, Way::Egress)),
                 gw_ip,
                 gw_v6.global_v6,
                 gw_v6.link_local_v6,
@@ -572,8 +573,7 @@ impl Device {
                     ifname: iface.ifname.clone(),
                     is_default: false,
                     idx: iface.idx,
-                    dev_name: dev.name.clone(),
-                    lab_seed: inner.cfg.seed,
+                    seeds: inner.way_seeds(&dev.name),
                 };
                 let cfg_prefix = inner.cfg.prefix.clone();
                 let cfg_root = inner.cfg.root_ns.clone();
@@ -755,8 +755,7 @@ impl DeviceBuilder {
                         ifname: iface.ifname.clone(),
                         is_default: iface.ifname == dev.default_via,
                         idx: iface.idx,
-                        dev_name: dev.name.clone(),
-                        lab_seed: inner.cfg.seed,
+                        seeds: inner.way_seeds(&dev.name),
                     });
                 } else {
                     // Routed interface: veth pair, gateway, pool allocation.
@@ -818,8 +817,7 @@ impl DeviceBuilder {
                         ifname: iface.ifname.clone(),
                         is_default: iface.ifname == dev.default_via,
                         idx: iface.idx,
-                        dev_name: dev.name.clone(),
-                        lab_seed: inner.cfg.seed,
+                        seeds: inner.way_seeds(&dev.name),
                     });
                 }
             }

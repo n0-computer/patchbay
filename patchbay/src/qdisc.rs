@@ -1,8 +1,10 @@
+use std::sync::Arc;
+
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use crate::{wiring::seed2, LinkDirection};
+use crate::wiring::seed2;
 
 /// Max retries for transient EAGAIN (os error 11) when spawning `tc` commands.
 const SPAWN_RETRIES: u32 = 3;
@@ -425,36 +427,47 @@ impl LinkCondition {
         }
         Ok(())
     }
-
-    /// Seeds an unseeded condition with its way's seed, derived from `lab_seed`.
-    pub(crate) fn or_way_seed(
-        self,
-        lab_seed: Option<u64>,
-        node: &str,
-        ifname: &str,
-        direction: LinkDirection,
-    ) -> Self {
-        match (self.seed, lab_seed) {
-            (None, Some(lab_seed)) => self.seed(way_seed(lab_seed, node, ifname, direction)),
-            _ => self,
-        }
-    }
 }
 
-/// Returns the seed of a single way of a link, see [`LabBuilder::seed`](crate::LabBuilder::seed).
-fn way_seed(lab_seed: u64, node: &str, ifname: &str, direction: LinkDirection) -> u64 {
-    let direction = match direction {
-        LinkDirection::Egress => "egress",
-        LinkDirection::Ingress => "ingress",
-        LinkDirection::Both => "both",
-    };
-    let hash = [node, ifname, direction]
-        .join("\0")
-        .bytes()
-        .fold(FNV_OFFSET, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
-        });
-    seed2(lab_seed, hash)
+/// A single way of a link, the traffic leaving or entering an interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// Traffic leaving the interface.
+    Egress,
+    /// Traffic entering the interface, impaired on its peer.
+    Ingress,
+}
+
+/// The lab's seed and the node whose ways it seeds.
+#[derive(Clone, Debug)]
+pub(crate) struct WaySeeds {
+    lab_seed: Option<u64>,
+    node: Arc<str>,
+}
+
+impl WaySeeds {
+    /// Creates the way seeds of `node`.
+    pub(crate) fn new(lab_seed: Option<u64>, node: Arc<str>) -> Self {
+        Self { lab_seed, node }
+    }
+
+    /// Seeds an unseeded condition with the seed of `way` on `ifname`.
+    pub(crate) fn seed(&self, condition: LinkCondition, ifname: &str, way: Way) -> LinkCondition {
+        let Some(lab_seed) = self.lab_seed.filter(|_| condition.seed.is_none()) else {
+            return condition;
+        };
+        let way = match way {
+            Way::Egress => "egress",
+            Way::Ingress => "ingress",
+        };
+        let hash = [&*self.node, ifname, way]
+            .join("\0")
+            .bytes()
+            .fold(FNV_OFFSET, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+            });
+        condition.seed(seed2(lab_seed, hash))
+    }
 }
 
 /// Checks that the kernel applies netem seeds, as Linux 6.6 and later do.
@@ -1146,34 +1159,24 @@ mod tests {
 
     #[test]
     fn way_seeds_differ_per_way_and_keep_a_condition_seed() {
-        let seeded = |node, ifname, direction| {
-            LinkCondition::new()
-                .or_way_seed(Some(7), node, ifname, direction)
+        let seeded = |lab_seed, node: &str, ifname, way| {
+            WaySeeds::new(lab_seed, node.into())
+                .seed(LinkCondition::new(), ifname, way)
                 .seed
         };
-        let up = seeded("client", "eth0", LinkDirection::Egress);
-        assert_eq!(up, seeded("client", "eth0", LinkDirection::Egress));
-        assert_ne!(up, seeded("client", "eth0", LinkDirection::Ingress));
-        assert_ne!(up, seeded("client", "eth1", LinkDirection::Egress));
-        assert_ne!(up, seeded("server", "eth0", LinkDirection::Egress));
-        assert_ne!(
-            up,
-            LinkCondition::new()
-                .or_way_seed(Some(8), "client", "eth0", LinkDirection::Egress)
-                .seed
+        let up = seeded(Some(7), "client", "eth0", Way::Egress);
+        assert_eq!(up, seeded(Some(7), "client", "eth0", Way::Egress));
+        assert_ne!(up, seeded(Some(7), "client", "eth0", Way::Ingress));
+        assert_ne!(up, seeded(Some(7), "client", "eth1", Way::Egress));
+        assert_ne!(up, seeded(Some(7), "server", "eth0", Way::Egress));
+        assert_ne!(up, seeded(Some(8), "client", "eth0", Way::Egress));
+        assert_eq!(seeded(None, "client", "eth0", Way::Egress), None);
+        let own = WaySeeds::new(Some(7), "client".into()).seed(
+            LinkCondition::new().seed(1),
+            "eth0",
+            Way::Egress,
         );
-        let own = LinkCondition::new().seed(1);
-        assert_eq!(
-            own.or_way_seed(Some(7), "client", "eth0", LinkDirection::Egress)
-                .seed,
-            Some(1)
-        );
-        assert_eq!(
-            LinkCondition::new()
-                .or_way_seed(None, "client", "eth0", LinkDirection::Egress)
-                .seed,
-            None
-        );
+        assert_eq!(own.seed, Some(1));
     }
 
     #[test]

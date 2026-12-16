@@ -9,6 +9,7 @@ use crate::{
     core::{DeviceIfaceData, NodeId, Renewal},
     event::LabEventKind,
     lab::{LabInner, LinkCondition, LinkDirection, QdiscStats},
+    qdisc::Way,
 };
 
 /// Unified configuration for a device network interface.
@@ -281,7 +282,7 @@ impl Iface {
 
         let verb = if condition.is_some() { "set" } else { "clear" };
 
-        let (dev_ns, gateway, op, egress, ingress) = {
+        let (dev_ns, gateway, op, seeds) = {
             let inner = self.lab.core.lock().expect("poisoned");
             let dev = inner
                 .device(self.device)
@@ -299,21 +300,15 @@ impl Iface {
                 );
             }
 
-            let seeded = |direction| {
-                condition.map(|c| c.or_way_seed(inner.cfg.seed, &dev.name, &self.ifname, direction))
-            };
-            let (egress, ingress) = (
-                seeded(LinkDirection::Egress),
-                seeded(LinkDirection::Ingress),
-            );
             (
                 dev.ns.clone(),
                 inner.gateway_veth(iface)?,
                 op,
-                egress,
-                ingress,
+                inner.way_seeds(&dev.name),
             )
         };
+        let seeded = |way| condition.map(|c| seeds.seed(c, &self.ifname, way));
+        let (egress, ingress) = (seeded(Way::Egress), seeded(Way::Ingress));
         for cond in [egress, ingress].into_iter().flatten() {
             cond.check()?;
         }
