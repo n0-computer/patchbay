@@ -10,7 +10,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1"
-comfy-table = "7"
+comfy-table = "8"
 flate2 = "1"
 patchbay = { workspace = true }
 patchbay-utils = { workspace = true }
@@ -21,7 +21,7 @@ serde_json = "1"
 tar = "0.4"
 time = { version = "0.3", features = ["formatting", "macros"] }
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "fs", "process"] }
-toml = "1.1"
+toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

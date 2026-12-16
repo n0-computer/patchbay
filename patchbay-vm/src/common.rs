@@ -9,6 +9,10 @@ use patchbay_utils::{
     assets::{infer_binary_mode, parse_binary_overrides, BinarySpec},
     binary_cache::set_executable,
 };
+use rustix::{
+    io::Errno,
+    process::{kill_process, test_kill_process, Pid, Signal},
+};
 use serde::Deserialize;
 
 // ---------------------------------------------------------------------------
@@ -723,25 +727,39 @@ pub fn read_pid(path: &Path) -> Result<Option<i32>> {
     Ok(text.trim().parse::<i32>().ok())
 }
 
-pub fn pid_alive(pid: i32) -> bool {
-    // SAFETY: kill with signal 0 is side-effect free and used only for liveness probing.
-    let rc = unsafe { nix::libc::kill(pid, 0) };
-    if rc == 0 {
-        true
+/// Converts a pid read from a pid file into a [`Pid`].
+///
+/// Returns `None` for zero and negative values. `kill` treats those as
+/// process groups or as "all processes", which a pid file never means.
+fn to_pid(pid: i32) -> Option<Pid> {
+    if pid > 0 {
+        Pid::from_raw(pid)
     } else {
-        let errno = nix::errno::Errno::last_raw();
-        errno == nix::libc::EPERM
+        None
+    }
+}
+
+pub fn pid_alive(pid: i32) -> bool {
+    let Some(pid) = to_pid(pid) else {
+        return false;
+    };
+    // `EPERM` means the process exists but belongs to another user.
+    match test_kill_process(pid) {
+        Ok(()) => true,
+        Err(err) => err == Errno::PERM,
     }
 }
 
 pub fn kill_pid(pid: i32) {
-    // SAFETY: best-effort process signal for known pid.
-    let _ = unsafe { nix::libc::kill(pid, nix::libc::SIGTERM) };
+    if let Some(pid) = to_pid(pid) {
+        let _ = kill_process(pid, Signal::TERM);
+    }
 }
 
 pub fn force_kill_pid(pid: i32) {
-    // SAFETY: best-effort forced process signal for known pid.
-    let _ = unsafe { nix::libc::kill(pid, nix::libc::SIGKILL) };
+    if let Some(pid) = to_pid(pid) {
+        let _ = kill_process(pid, Signal::KILL);
+    }
 }
 
 pub fn abspath(path: &Path) -> Result<PathBuf> {
@@ -864,3 +882,17 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
 
 /// The guest package installation script shared by both backends.
 pub const GUEST_PREPARE_SCRIPT: &str = "set -euo pipefail; export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH; export DEBIAN_FRONTEND=noninteractive; if ! command -v ip >/dev/null 2>&1 || ! command -v tc >/dev/null 2>&1 || ! command -v nft >/dev/null 2>&1 || ! command -v modprobe >/dev/null 2>&1 || ! command -v sysctl >/dev/null 2>&1; then apt-get update; apt-get install -y bridge-utils iproute2 iputils-ping iptables nftables net-tools curl iperf3 jq kmod procps; fi; modprobe sch_netem || true; sysctl -w net.ipv4.ip_forward=1";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_alive_probes() {
+        assert!(pid_alive(std::process::id() as i32));
+        // Pid 1 belongs to root, so the probe fails with `EPERM`.
+        assert!(pid_alive(1));
+        assert!(!pid_alive(0));
+        assert!(!pid_alive(-1));
+    }
+}

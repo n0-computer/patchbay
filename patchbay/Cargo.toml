@@ -15,10 +15,10 @@ dns-server = ["dep:simple-dns"]
 iroh-metrics = ["dep:iroh-metrics"]
 
 [dependencies]
-iroh-metrics = { version = "1.0.2", optional = true }
+iroh-metrics = { version = "1.0.3", optional = true }
 anyhow = "1"
 derive_more = { version = "2.1.1", features = ["debug", "display", "eq"] }
-futures-lite = "2.6"
+futures-lite = "2.7"
 ipnet = { version = "2.12", features = ["serde"] }
 libc = "0.2"
 netlink-packet-core = "0.9"
@@ -32,7 +32,7 @@ strum = { version = "0.28", features = ["derive"] }
 time = { version = "0.3", features = ["formatting", "local-offset", "macros", "parsing", "serde"] }
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "fs", "net", "io-util", "process"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-toml = "1.1"
+toml = "1.2"
 tracing = "0.1"
 tracing-core = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi"] }
@@ -42,7 +42,7 @@ ctor = "1.0"
 futures-buffered = "0.2"
 n0-dns-resolver = { version = "0.1", default-features = false }
 n0-tracing-test = "0.3.0"
-noq-udp = "1.5"
+noq-udp = "1.7"
 testdir = "0.10"
 # `examples/simple.rs` uses `#[tokio::main]`, which needs the multi-thread runtime.
 tokio = { version = "1", features = ["rt-multi-thread"] }

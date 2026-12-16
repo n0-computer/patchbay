@@ -286,7 +286,7 @@ pub fn print_run_summary_table_for_runs(work_root: &Path, run_names: &[String]) 
     }
 
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL);
+    table.load_style(UTF8_FULL);
     table.set_header(vec!["Sim", "N", "Max Down (MB/s)", "Max Up (MB/s)"]);
     for run in &runs {
         let n = run.steps.len();
