@@ -1631,32 +1631,35 @@ impl ExecProcesses {
     /// namespace, which leaves out conmon, and those with the marker. Only the
     /// marker finds a process once `client_runs` is false: a reaped client's
     /// pid may belong to another process.
+    ///
+    /// All checks run before the first signal. A killed process hands its
+    /// children to the container's init, out of the tree, so a check after a
+    /// kill would miss them.
     fn kill(&self, client_runs: bool) {
         let tree = client_runs.then(|| self.tree()).flatten();
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return;
         };
-        for pid in entries
+        let targets: Vec<_> = entries
             .flatten()
             .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-        {
-            // The pidfd keeps a reused pid from getting the signal, so the
-            // checks below describe the process that gets it.
-            let pidfd = Pid::from_raw(pid as i32).and_then(|pid| {
-                rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()
-            });
-            let Some(pidfd) = pidfd else {
-                continue;
-            };
-            let in_tree = tree.as_ref().is_some_and(|(tree, podman_mounts)| {
-                tree.contains(&pid)
-                    && parent(pid).is_some_and(|parent| tree.contains(&parent))
-                    && mount_ns(pid).is_some_and(|mounts| mounts != *podman_mounts)
-            });
-            if in_tree || self.marks(pid) {
-                // The process may have exited since the checks.
-                let _ = rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL);
-            }
+            .filter_map(|pid: u32| {
+                // The pidfd keeps a reused pid from getting the signal, so the
+                // checks below describe the process that gets it.
+                let pidfd = Pid::from_raw(pid as i32).and_then(|pid| {
+                    rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()
+                })?;
+                let in_tree = tree.as_ref().is_some_and(|(tree, podman_mounts)| {
+                    tree.contains(&pid)
+                        && parent(pid).is_some_and(|parent| tree.contains(&parent))
+                        && mount_ns(pid).is_some_and(|mounts| mounts != *podman_mounts)
+                });
+                (in_tree || self.marks(pid)).then_some(pidfd)
+            })
+            .collect();
+        for pidfd in targets {
+            // The process may have exited since the checks.
+            let _ = rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL);
         }
     }
 
