@@ -10,7 +10,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1"
-comfy-table = "7"
+comfy-table = "8"
 flate2 = "1"
 patchbay = { workspace = true }
 patchbay-utils = { workspace = true }
