@@ -61,7 +61,22 @@ export interface LinkCondition {
   reorder_pct: number
   duplicate_pct: number
   corrupt_pct: number
+  jitter_dist: DelayDist | null // null = uniform jitter
+  slots: Slots | null // null = no delivery slots
+  seed: number | null // null = random seed
   label: string | null // preset name, or null when custom
+}
+
+/** Matches Rust `DelayDist`. */
+export type DelayDist = 'normal' | 'pareto' | 'paretonormal'
+
+/** Matches Rust `Slots`. */
+export interface Slots {
+  ms: number // mean gap between slots
+  jitter_ms: number
+  dist: DelayDist | null // null = uniform gaps
+  bytes: number | null // null = no byte limit per slot
+  packets: number | null // null = no packet limit per slot
 }
 
 // ── State types ──

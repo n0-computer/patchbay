@@ -82,22 +82,15 @@ pub struct LinkCondition {
     pub corrupt_pct: f32,
     /// Shape of the jitter around `latency_ms`, `None` for uniform.
     pub jitter_dist: Option<DelayDist>,
-    /// Mean gap between delivery slots in milliseconds, `None` for no slots.
-    ///
-    /// A burst past the slot's byte or packet limit waits for the next slot.
-    pub slot_ms: Option<f32>,
-    /// Spread of the slot gaps in milliseconds, uniform around `slot_ms` without `slot_dist`.
-    pub slot_jitter_ms: f32,
-    /// Shape of the slot gaps' spread, `None` for uniform.
-    pub slot_dist: Option<DelayDist>,
-    /// The most bytes one slot sends, `None` for no limit.
-    pub slot_bytes: Option<u32>,
-    /// The most packets one slot sends, `None` for no limit.
-    pub slot_packets: Option<u32>,
+    /// Delivery slots, `None` to send packets as soon as they are due.
+    pub slots: Option<Slots>,
     /// Seed of netem's random draws, `None` for a random seed.
     ///
     /// Two links with the same seed and the same packets draw the same loss,
-    /// jitter and slots.
+    /// corruption, delay jitter and slot gaps drawn from [`Slots::dist`].
+    /// Uniform slot gaps, without a distribution, stay random because the
+    /// kernel draws them outside the seeded generator. Kernels older than 6.6
+    /// lack `TCA_NETEM_PRNG_SEED` and ignore the seed.
     pub seed: Option<u64>,
     /// Human-readable name, set by the preset constructors.
     ///
@@ -124,11 +117,7 @@ impl LinkCondition {
             duplicate_pct: 0.0,
             corrupt_pct: 0.0,
             jitter_dist: None,
-            slot_ms: None,
-            slot_jitter_ms: 0.0,
-            slot_dist: None,
-            slot_bytes: None,
-            slot_packets: None,
+            slots: None,
             seed: None,
             label: None,
         }
@@ -376,28 +365,9 @@ impl LinkCondition {
         self
     }
 
-    /// Delivers in slots `ms` apart on average, spread by `jitter_ms`.
-    pub const fn slots(mut self, ms: f32, jitter_ms: f32) -> Self {
-        self.slot_ms = Some(ms);
-        self.slot_jitter_ms = jitter_ms;
-        self
-    }
-
-    /// Sets the shape of the slot gaps' spread.
-    pub const fn slot_dist(mut self, dist: DelayDist) -> Self {
-        self.slot_dist = Some(dist);
-        self
-    }
-
-    /// Limits each slot to `bytes`.
-    pub const fn slot_bytes(mut self, bytes: u32) -> Self {
-        self.slot_bytes = Some(bytes);
-        self
-    }
-
-    /// Limits each slot to `packets`.
-    pub const fn slot_packets(mut self, packets: u32) -> Self {
-        self.slot_packets = Some(packets);
+    /// Delivers packets in the given slots.
+    pub const fn slots(mut self, slots: Slots) -> Self {
+        self.slots = Some(slots);
         self
     }
 
@@ -423,34 +393,27 @@ impl<'de> Deserialize<'de> for LinkCondition {
         #[derive(Default, Deserialize)]
         #[serde(default)]
         struct Fields {
-            #[serde(deserialize_with = "coerce::opt_u32_or_string")]
+            #[serde(deserialize_with = "coerce::opt_or_string")]
             rate_kbit: Option<u32>,
-            #[serde(deserialize_with = "coerce::u32_or_string")]
+            #[serde(deserialize_with = "coerce::or_string")]
             latency_ms: u32,
-            #[serde(deserialize_with = "coerce::u32_or_string")]
+            #[serde(deserialize_with = "coerce::or_string")]
             jitter_ms: u32,
-            #[serde(deserialize_with = "coerce::f32_or_string")]
+            #[serde(deserialize_with = "coerce::or_string")]
             loss_pct: f32,
-            #[serde(deserialize_with = "coerce::opt_u32_or_string")]
+            #[serde(deserialize_with = "coerce::opt_or_string")]
             loss_burst_pkts: Option<u32>,
-            #[serde(deserialize_with = "coerce::opt_u32_or_string")]
+            #[serde(deserialize_with = "coerce::opt_or_string")]
             buffer_ms: Option<u32>,
-            #[serde(deserialize_with = "coerce::f32_or_string")]
+            #[serde(deserialize_with = "coerce::or_string")]
             reorder_pct: f32,
-            #[serde(deserialize_with = "coerce::f32_or_string")]
+            #[serde(deserialize_with = "coerce::or_string")]
             duplicate_pct: f32,
-            #[serde(deserialize_with = "coerce::f32_or_string")]
+            #[serde(deserialize_with = "coerce::or_string")]
             corrupt_pct: f32,
             jitter_dist: Option<DelayDist>,
-            #[serde(deserialize_with = "coerce::opt_f32_or_string")]
-            slot_ms: Option<f32>,
-            #[serde(deserialize_with = "coerce::f32_or_string")]
-            slot_jitter_ms: f32,
-            slot_dist: Option<DelayDist>,
-            #[serde(deserialize_with = "coerce::opt_u32_or_string")]
-            slot_bytes: Option<u32>,
-            #[serde(deserialize_with = "coerce::opt_u32_or_string")]
-            slot_packets: Option<u32>,
+            slots: Option<Slots>,
+            #[serde(deserialize_with = "coerce::opt_or_string")]
             seed: Option<u64>,
         }
 
@@ -476,11 +439,7 @@ impl<'de> Deserialize<'de> for LinkCondition {
                 duplicate_pct: f.duplicate_pct,
                 corrupt_pct: f.corrupt_pct,
                 jitter_dist: f.jitter_dist,
-                slot_ms: f.slot_ms,
-                slot_jitter_ms: f.slot_jitter_ms,
-                slot_dist: f.slot_dist,
-                slot_bytes: f.slot_bytes,
-                slot_packets: f.slot_packets,
+                slots: f.slots,
                 seed: f.seed,
                 label: None,
             }),
@@ -490,71 +449,122 @@ impl<'de> Deserialize<'de> for LinkCondition {
 
 /// Serde helpers that accept both native types and string representations.
 mod coerce {
+    use std::{fmt::Display, str::FromStr};
+
     use serde::{Deserialize, Deserializer};
 
-    pub(super) fn u32_or_string<'de, D: Deserializer<'de>>(de: D) -> Result<u32, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Val {
-            Num(u32),
-            Str(String),
-        }
-        match Val::deserialize(de)? {
-            Val::Num(n) => Ok(n),
-            Val::Str(s) if s.is_empty() => Ok(0),
-            Val::Str(s) => s.parse().map_err(serde::de::Error::custom),
-        }
+    /// A value given either natively or as a string, as matrix substitution
+    /// produces.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumOrStr<T> {
+        Num(T),
+        Str(String),
     }
 
-    pub(super) fn f32_or_string<'de, D: Deserializer<'de>>(de: D) -> Result<f32, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Val {
-            Num(f32),
-            Str(String),
-        }
-        match Val::deserialize(de)? {
-            Val::Num(n) => Ok(n),
-            Val::Str(s) if s.is_empty() => Ok(0.0),
-            Val::Str(s) => s.parse().map_err(serde::de::Error::custom),
-        }
-    }
-
-    /// Accepts a number, a string, or null, as [`opt_u32_or_string`] does.
-    pub(super) fn opt_f32_or_string<'de, D: Deserializer<'de>>(
-        de: D,
-    ) -> Result<Option<f32>, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Val {
-            Num(f32),
-            Str(String),
-        }
-        match Option::<Val>::deserialize(de)? {
-            None => Ok(None),
-            Some(Val::Num(n)) => Ok(Some(n)),
-            Some(Val::Str(s)) if s.is_empty() => Ok(None),
-            Some(Val::Str(s)) => s.parse().map(Some).map_err(serde::de::Error::custom),
+    /// Accepts a number or a string, mapping the empty string to the default.
+    pub(super) fn or_string<'de, D, T>(de: D) -> Result<T, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de> + FromStr + Default,
+        T::Err: Display,
+    {
+        match NumOrStr::<T>::deserialize(de)? {
+            NumOrStr::Num(n) => Ok(n),
+            NumOrStr::Str(s) if s.is_empty() => Ok(T::default()),
+            NumOrStr::Str(s) => s.parse().map_err(serde::de::Error::custom),
         }
     }
 
     /// Accepts a number, a string, or null, mapping null and the empty string
     /// to `None` so an unset knob stays unset.
-    pub(super) fn opt_u32_or_string<'de, D: Deserializer<'de>>(
-        de: D,
-    ) -> Result<Option<u32>, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Val {
-            Num(u32),
-            Str(String),
-        }
-        match Option::<Val>::deserialize(de)? {
+    pub(super) fn opt_or_string<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de> + FromStr,
+        T::Err: Display,
+    {
+        match Option::<NumOrStr<T>>::deserialize(de)? {
             None => Ok(None),
-            Some(Val::Num(n)) => Ok(Some(n)),
-            Some(Val::Str(s)) if s.is_empty() => Ok(None),
-            Some(Val::Str(s)) => s.parse().map(Some).map_err(serde::de::Error::custom),
+            Some(NumOrStr::Num(n)) => Ok(Some(n)),
+            Some(NumOrStr::Str(s)) if s.is_empty() => Ok(None),
+            Some(NumOrStr::Str(s)) => s.parse().map(Some).map_err(serde::de::Error::custom),
         }
+    }
+}
+
+/// Delivery slots: netem holds packets and releases them in bursts, the way
+/// wifi, cellular and DOCSIS links share the medium.
+///
+/// A burst past the slot's byte or packet limit waits for the next slot.
+///
+/// # Examples
+///
+/// ```
+/// # use patchbay::{LinkCondition, Slots};
+/// let cond = LinkCondition::new().slots(Slots::new(4.5).jitter_ms(1.5).bytes(15_000));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Slots {
+    /// Mean gap between slots in milliseconds.
+    #[serde(deserialize_with = "coerce::or_string")]
+    pub ms: f32,
+    /// Spread of the gaps in milliseconds, uniform around `ms` without `dist`.
+    ///
+    /// A spread larger than `ms` clamps the shortest gap to 0, which raises
+    /// the mean gap above `ms`.
+    #[serde(default, deserialize_with = "coerce::or_string")]
+    pub jitter_ms: f32,
+    /// Shape of the gaps' spread, `None` for uniform.
+    #[serde(default)]
+    pub dist: Option<DelayDist>,
+    /// The most bytes one slot sends, `None` for no limit.
+    ///
+    /// `tc` rejects values above `i32::MAX` as a negative slot limit.
+    #[serde(default, deserialize_with = "coerce::opt_or_string")]
+    pub bytes: Option<u32>,
+    /// The most packets one slot sends, `None` for no limit.
+    ///
+    /// `tc` rejects values above `i32::MAX` as a negative slot limit.
+    #[serde(default, deserialize_with = "coerce::opt_or_string")]
+    pub packets: Option<u32>,
+}
+
+impl Slots {
+    /// Creates slots `ms` apart, with no spread and no limits.
+    pub const fn new(ms: f32) -> Self {
+        Self {
+            ms,
+            jitter_ms: 0.0,
+            dist: None,
+            bytes: None,
+            packets: None,
+        }
+    }
+
+    /// Sets the spread of the gaps in milliseconds.
+    pub const fn jitter_ms(mut self, jitter_ms: f32) -> Self {
+        self.jitter_ms = jitter_ms;
+        self
+    }
+
+    /// Sets the shape of the gaps' spread.
+    pub const fn dist(mut self, dist: DelayDist) -> Self {
+        self.dist = Some(dist);
+        self
+    }
+
+    /// Limits each slot to `bytes`.
+    pub const fn bytes(mut self, bytes: u32) -> Self {
+        self.bytes = Some(bytes);
+        self
+    }
+
+    /// Limits each slot to `packets`.
+    pub const fn packets(mut self, packets: u32) -> Self {
+        self.packets = Some(packets);
+        self
     }
 }
 
@@ -568,13 +578,12 @@ pub enum DelayDist {
     /// Selects `pareto.dist`, the longest tail.
     Pareto,
     /// Selects `paretonormal.dist`, a shorter tail than Pareto's.
-    #[serde(rename = "paretonormal")]
     ParetoNormal,
 }
 
 impl DelayDist {
     /// Returns the name of the `netem` table.
-    pub fn table(self) -> &'static str {
+    fn table(self) -> &'static str {
         match self {
             Self::Normal => "normal",
             Self::Pareto => "pareto",
@@ -635,24 +644,24 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
         args.push("corrupt".into());
         args.push(format!("{:.3}%", limits.corrupt_pct));
     }
-    if let Some(slot) = limits.slot_ms {
-        let jitter = limits.slot_jitter_ms.max(0.0);
+    if let Some(slots) = limits.slots {
+        let jitter = slots.jitter_ms.max(0.0);
         args.push("slot".into());
-        match limits.slot_dist {
+        match slots.dist {
             Some(dist) if jitter > 0.0 => {
                 args.extend([
                     "distribution".into(),
                     dist.table().into(),
-                    us(slot),
+                    us(slots.ms),
                     us(jitter),
                 ]);
             }
-            _ => args.extend([us((slot - jitter).max(0.0)), us(slot + jitter)]),
+            _ => args.extend([us((slots.ms - jitter).max(0.0)), us(slots.ms + jitter)]),
         }
-        if let Some(packets) = limits.slot_packets {
+        if let Some(packets) = slots.packets {
             args.extend(["packets".into(), packets.to_string()]);
         }
-        if let Some(bytes) = limits.slot_bytes {
+        if let Some(bytes) = slots.bytes {
             args.extend(["bytes".into(), bytes.to_string()]);
         }
     }
@@ -915,38 +924,37 @@ mod tests {
             .latency_ms(6)
             .jitter_ms(2)
             .jitter_dist(DelayDist::ParetoNormal)
-            .slots(4.5, 1.5)
-            .slot_bytes(15_000);
+            .slots(Slots::new(4.5).jitter_ms(1.5).bytes(15_000));
         assert_eq!(
             netem_args(&cond).join(" "),
             "delay 6ms 2ms distribution paretonormal slot 3000us 6000us bytes 15000"
         );
-        let cond = LinkCondition::new()
-            .slots(2.0, 2.0)
-            .slot_dist(DelayDist::Pareto)
-            .slot_packets(8);
+        let cond = LinkCondition::new().slots(
+            Slots::new(2.0)
+                .jitter_ms(2.0)
+                .dist(DelayDist::Pareto)
+                .packets(8),
+        );
         assert_eq!(
             netem_args(&cond).join(" "),
             "slot distribution pareto 2000us 2000us packets 8"
         );
-        assert_eq!(
-            netem_args(&LinkCondition::wifi())
-                .join(" ")
-                .split(' ')
-                .next(),
-            Some("delay")
-        );
+        assert_eq!(netem_args(&LinkCondition::wifi())[0], "delay");
     }
 
     #[test]
     fn deserializes_distributions_and_slots() {
         let cond = parse(
-            r#"condition = { jitter_ms = 3, jitter_dist = "paretonormal", slot_ms = "4.5", slot_jitter_ms = 1, slot_bytes = 9000 }"#,
+            r#"condition = { jitter_ms = 3, jitter_dist = "paretonormal", slots = { ms = "4.5", jitter_ms = 1, bytes = 9000 } }"#,
         );
         assert_eq!(cond.jitter_dist, Some(DelayDist::ParetoNormal));
-        assert_eq!(cond.slot_ms, Some(4.5));
-        assert_eq!(cond.slot_bytes, Some(9000));
-        assert_eq!(cond.slot_packets, None);
+        assert_eq!(cond.slots, Some(Slots::new(4.5).jitter_ms(1.0).bytes(9000)));
+        let cond = parse(r#"condition = { slots = { ms = 2, dist = "pareto", packets = "8" } }"#);
+        assert_eq!(
+            cond.slots,
+            Some(Slots::new(2.0).dist(DelayDist::Pareto).packets(8))
+        );
+        assert_eq!(parse("condition = { latency_ms = 1 }").slots, None);
     }
 
     #[test]
@@ -954,6 +962,8 @@ mod tests {
         let cond = LinkCondition::new().latency_ms(2).bursty_loss(1.0).seed(7);
         assert!(netem_args(&cond).join(" ").ends_with(" seed 7"));
         assert_eq!(parse("condition = { seed = 7 }").seed, Some(7));
+        // Sim files substitute `${matrix.seed}` as a string.
+        assert_eq!(parse(r#"condition = { seed = "7" }"#).seed, Some(7));
         assert_eq!(parse("condition = { latency_ms = 1 }").seed, None);
     }
 
