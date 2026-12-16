@@ -251,7 +251,8 @@ impl Iface {
     ///
     /// # Errors
     ///
-    /// Returns an error if `tc` rejects the condition.
+    /// Returns an error if `tc` rejects the condition. Each way `tc` rejected
+    /// is then left, and reported, without a condition.
     pub async fn set_condition(
         &self,
         condition: LinkCondition,
