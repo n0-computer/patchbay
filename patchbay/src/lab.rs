@@ -223,7 +223,8 @@ impl Drop for LabInner {
 /// 2. Cancel all namespace workers (async and sync). Async worker
 ///    runtimes shut down, aborting all spawned tasks including user
 ///    tasks from `device.spawn()`. Sync workers exit after completing
-///    any in-flight `run_sync` closure.
+///    any in-flight `run_sync` closure, and the kernel sends `SIGKILL`
+///    to the commands they spawned.
 /// 3. Flush all registered writers via `FlushRegistry::flush_all()`.
 ///    This synchronously flushes events.jsonl and per-namespace tracing
 ///    logs (`.tracing.jsonl`, `.ansi`, `.events.jsonl`, `.metrics`).
@@ -351,9 +352,9 @@ impl LabInner {
 /// responsible for arranging termination (e.g. via a shared flag).
 ///
 /// Child processes spawned via
-/// [`Device::spawn_command`](crate::Device::spawn_command) are not
-/// killed. They continue running until they exit or the namespace is
-/// reclaimed by the kernel when all file descriptors to it close.
+/// [`Device::spawn_command`](crate::Device::spawn_command) get `SIGKILL`
+/// from the kernel when their namespace's sync worker exits, so they end
+/// with the lab. See that method for the cases the signal does not reach.
 ///
 /// [`Iface`]: crate::Iface
 #[derive(Clone)]
@@ -1817,21 +1818,21 @@ impl Ix {
     }
 
     /// Spawns a [`tokio::process::Command`] in the IX root namespace.
-    pub fn spawn_command(&self, mut cmd: tokio::process::Command) -> Result<tokio::process::Child> {
+    ///
+    /// The process ends with the lab, like one from
+    /// [`Device::spawn_command`](crate::Device::spawn_command).
+    pub fn spawn_command(&self, cmd: tokio::process::Command) -> Result<tokio::process::Child> {
         let ns = self.lab.core.lock().unwrap().root_ns().to_string();
-        let rt = self.lab.rt_handle_for(&ns)?;
-        self.lab.netns.run_closure_in(&ns, move || {
-            let _guard = rt.enter();
-            cmd.spawn().context("spawn async command in namespace")
-        })
+        self.lab.netns.spawn_command(&ns, cmd)
     }
 
     /// Spawns a [`std::process::Command`] in the IX root namespace.
-    pub fn spawn_command_sync(&self, mut cmd: Command) -> Result<std::process::Child> {
+    ///
+    /// The process ends with the lab, like one from
+    /// [`Device::spawn_command`](crate::Device::spawn_command).
+    pub fn spawn_command_sync(&self, cmd: Command) -> Result<std::process::Child> {
         let ns = self.lab.core.lock().unwrap().root_ns().to_string();
-        self.lab.netns.run_closure_in(&ns, move || {
-            cmd.spawn().context("spawn command in namespace")
-        })
+        self.lab.netns.spawn_command_sync(&ns, cmd)
     }
 
     /// Spawns a STUN-like UDP reflector in the IX root namespace.
