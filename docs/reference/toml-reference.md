@@ -598,6 +598,31 @@ in link condition tables.
 | `reorder_pct`  | f32    | 0.0     | Packet reordering percentage. |
 | `duplicate_pct`| f32    | 0.0     | Packet duplication percentage. |
 | `corrupt_pct`  | f32    | 0.0     | Bit-error corruption percentage. |
+| `loss_burst_pkts` | u32 | unset | Mean loss-burst length in packets. Unset for independent loss; 2 or more for bursty (Gilbert-Elliott) loss at the same long-run `loss_pct`. |
+| `buffer_ms`    | u32    | 400     | Rate-limiter queue depth in milliseconds. Applies only with `rate_kbit`. |
+| `jitter_dist`  | string | unset   | Shape of the jitter: `"normal"`, `"pareto"` or `"paretonormal"`. Unset for uniform. |
+| `slots`        | table  | unset   | Delivery slots; see below. |
+| `seed`         | u64    | unset   | Seed of netem's random draws. See below. |
+
+`slots` holds packets and releases them in bursts, the way wifi and cellular
+links share the medium:
+
+```toml
+impair = { latency_ms = 20, slots = { ms = 4.5, jitter_ms = 1.5, bytes = 15000 } }
+```
+
+| Field       | Type   | Default  | Description |
+|-------------|--------|----------|-------------|
+| `ms`        | f32    | required | Mean gap between slots in milliseconds. |
+| `jitter_ms` | f32    | 0.0      | Spread of the gaps, uniform around `ms` without `dist`. A spread larger than `ms` clamps the shortest gap to 0 and raises the mean gap. |
+| `dist`      | string | unset    | Shape of the gaps' spread, as in `jitter_dist`. |
+| `bytes`     | u32    | unset    | The most bytes one slot sends. `tc` rejects values above 2147483647. |
+| `packets`   | u32    | unset    | The most packets one slot sends. `tc` rejects values above 2147483647. |
+
+`seed` makes loss, corruption, delay jitter and slot gaps drawn from `dist`
+repeatable: two links with the same seed and the same packets draw the same
+values. Uniform slot gaps stay random, since the kernel draws them outside the
+seeded generator. Kernels older than 6.6 ignore the seed.
 
 ---
 
