@@ -407,6 +407,25 @@ impl LinkCondition {
         self
     }
 
+    /// Checks the parts of the condition `tc` cannot be asked about up front.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the rate cap is `Some(0)`, which `tbf` cannot
+    /// express, or when the kernel cannot apply the seed.
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.rate_kbit == Some(0) {
+            bail!(
+                "link condition has a rate cap of 0 kbit/s, which tbf cannot express; \
+                 leave rate_kbit unset (or call `uncapped()`) for an uncapped link"
+            );
+        }
+        if self.seed.is_some() {
+            check_netem_seed()?;
+        }
+        Ok(())
+    }
+
     /// Seeds an unseeded condition with its way's seed, derived from `lab_seed`.
     pub(crate) fn or_way_seed(
         self,
@@ -758,24 +777,27 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
 
 /// Applies netem impairment on `ifname`. Caller must already be in the target ns.
 ///
+/// When a `tc` command fails, `ifname` is left without impairment.
+///
 /// # Errors
 ///
 /// Returns an error when the rate cap is `Some(0)`, which `tbf` cannot express,
 /// when the kernel cannot apply the seed, or when a `tc` command fails.
 pub(crate) async fn apply_impair(ifname: &str, cond: LinkCondition) -> Result<()> {
-    if cond.seed.is_some() {
-        check_netem_seed()?;
-    }
+    cond.check()?;
     remove_qdisc(ifname).await;
+    let added = add_impair(ifname, cond).await;
+    if added.is_err() {
+        remove_qdisc(ifname).await;
+    }
+    added
+}
+
+/// Adds the qdiscs of `cond` to `ifname`, which has none.
+async fn add_impair(ifname: &str, cond: LinkCondition) -> Result<()> {
     let qdisc = Qdisc::new(ifname);
     qdisc.add_netem_root(cond).await?;
     if let Some(rate_kbit) = cond.rate_kbit {
-        if rate_kbit == 0 {
-            bail!(
-                "link condition has a rate cap of 0 kbit/s, which tbf cannot express; \
-                 leave rate_kbit unset (or call `uncapped()`) for an uncapped link"
-            );
-        }
         qdisc.add_tbf(rate_kbit, cond.buffer_ms).await?;
     }
     Ok(())

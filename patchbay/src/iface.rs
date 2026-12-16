@@ -314,35 +314,44 @@ impl Iface {
                 ingress,
             )
         };
+        for cond in [egress, ingress].into_iter().flatten() {
+            cond.check()?;
+        }
         let _guard = op.lock().await;
 
-        // Apply egress.
-        if matches!(direction, LinkDirection::Egress | LinkDirection::Both) {
-            apply_or_remove_impair(&self.lab.netns, &dev_ns, &self.ifname, egress).await?;
-        }
-
-        // Apply ingress (skip silently for dummy + Both).
-        if let Some((ref gw_ns, ref gw_ifname)) = gateway {
-            if matches!(direction, LinkDirection::Ingress | LinkDirection::Both) {
-                apply_or_remove_impair(&self.lab.netns, gw_ns, gw_ifname, ingress).await?;
+        // A way is stored as `Some(None)` once touched, since a failed apply
+        // leaves it unimpaired.
+        let mut stored_egress = None;
+        let mut stored_ingress = None;
+        let applied = async {
+            if matches!(direction, LinkDirection::Egress | LinkDirection::Both) {
+                stored_egress = Some(None);
+                apply_or_remove_impair(&self.lab.netns, &dev_ns, &self.ifname, egress).await?;
+                stored_egress = Some(condition);
             }
+            // Dummy interfaces have no ingress, so `Both` skips it.
+            if let Some((ref gw_ns, ref gw_ifname)) = gateway {
+                if matches!(direction, LinkDirection::Ingress | LinkDirection::Both) {
+                    stored_ingress = Some(None);
+                    apply_or_remove_impair(&self.lab.netns, gw_ns, gw_ifname, ingress).await?;
+                    stored_ingress = Some(condition);
+                }
+            }
+            anyhow::Ok(())
         }
+        .await;
 
-        // Update stored state.
         {
             let mut inner = self.lab.core.lock().expect("poisoned");
-            if let Some(dev) = inner.device_mut(self.device) {
-                if let Some(iface) = dev.iface_mut(&self.ifname) {
-                    match direction {
-                        LinkDirection::Egress => iface.egress = condition,
-                        LinkDirection::Ingress => iface.ingress = condition,
-                        LinkDirection::Both => {
-                            iface.egress = condition;
-                            if gateway.is_some() {
-                                iface.ingress = condition;
-                            }
-                        }
-                    }
+            if let Some(iface) = inner
+                .device_mut(self.device)
+                .and_then(|dev| dev.iface_mut(&self.ifname))
+            {
+                if let Some(egress) = stored_egress {
+                    iface.egress = egress;
+                }
+                if let Some(ingress) = stored_ingress {
+                    iface.ingress = ingress;
                 }
             }
         }
@@ -353,7 +362,7 @@ impl Iface {
             egress: self.egress(),
             ingress: self.ingress(),
         });
-        Ok(())
+        applied
     }
 
     /// Returns the counters of the qdiscs of `direction`, the root first.

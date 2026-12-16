@@ -1317,14 +1317,27 @@ async fn a_rejected_condition_is_an_error() -> Result<()> {
         .await?;
     let rejected = LinkCondition::new().slots(Slots::new(1.0).bytes(u32::MAX));
     let eth0 = dev.iface("eth0").context("eth0")?;
+    eth0.set_condition(LinkCondition::lan(), LinkDirection::Both)
+        .await?;
+    let invalid = LinkCondition::new().latency_ms(10).rate_kbit(0);
+    assert!(eth0
+        .set_condition(invalid, LinkDirection::Both)
+        .await
+        .is_err());
+    assert_eq!(eth0.egress(), Some(LinkCondition::lan()));
+    assert_eq!(eth0.ingress(), Some(LinkCondition::lan()));
     assert!(eth0
         .set_condition(rejected, LinkDirection::Egress)
         .await
         .is_err());
+    assert_eq!(eth0.egress(), None);
+    let egress = eth0.qdisc_stats(LinkDirection::Egress).await?;
+    assert!(egress.iter().all(|q| q.kind != "netem"), "{egress:?}");
     assert!(eth0
         .set_condition(rejected, LinkDirection::Ingress)
         .await
         .is_err());
+    assert_eq!(eth0.ingress(), None);
     assert!(lab
         .set_link_condition(home.id(), isp.id(), Some(rejected))
         .await
@@ -1339,6 +1352,52 @@ async fn a_rejected_condition_is_an_error() -> Result<()> {
         .build()
         .await
         .is_err());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[traced_test]
+async fn both_keeps_the_egress_when_the_ingress_fails() -> Result<()> {
+    check_caps()?;
+    let lab = Lab::new().await?;
+    let home = lab.add_router("home1").build().await?;
+    let dev = lab
+        .add_device("dev1")
+        .iface("eth0", home.id())
+        .build()
+        .await?;
+    let eth0 = dev.iface("eth0").context("eth0")?;
+    eth0.set_condition(LinkCondition::lan(), LinkDirection::Both)
+        .await?;
+    home.run_sync(|| {
+        let ip = |args: &[&str]| -> Result<()> {
+            let status = std::process::Command::new("ip").args(args).status()?;
+            anyhow::ensure!(status.success(), "ip {args:?} failed");
+            Ok(())
+        };
+        let shown = std::process::Command::new("ip")
+            .args(["-j", "link", "show"])
+            .output()?;
+        let links: serde_json::Value = serde_json::from_slice(&shown.stdout)?;
+        let gw = links
+            .as_array()
+            .context("ip's links")?
+            .iter()
+            .filter_map(|l| l["ifname"].as_str())
+            .find(|name| {
+                name.strip_prefix('v')
+                    .is_some_and(|idx| idx.parse::<u64>().is_ok())
+            })
+            .context("no gateway veth")?;
+        ip(&["link", "set", gw, "down"])?;
+        ip(&["link", "set", gw, "name", "moved"])
+    })?;
+    assert!(eth0
+        .set_condition(LinkCondition::wifi(), LinkDirection::Both)
+        .await
+        .is_err());
+    assert_eq!(eth0.egress(), Some(LinkCondition::wifi()));
+    assert_eq!(eth0.ingress(), None);
     Ok(())
 }
 
