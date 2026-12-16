@@ -340,8 +340,8 @@ impl LabInner {
 /// - The final `state.json` is written with the test outcome
 ///   (`success`, `failed`, or `stopped`).
 ///
-/// [`Device`](crate::Device), [`Router`](crate::Router), and
-/// [`Iface`](crate::Iface) handles do not prevent shutdown. They
+/// [`Device`], [`Router`], and
+/// [`Iface`] handles do not prevent shutdown. They
 /// remain usable for reading cached data after the lab drops, but
 /// operations that require the namespace runtime will fail.
 ///
@@ -354,6 +354,8 @@ impl LabInner {
 /// [`Device::spawn_command`](crate::Device::spawn_command) are not
 /// killed. They continue running until they exit or the namespace is
 /// reclaimed by the kernel when all file descriptors to it close.
+///
+/// [`Iface`]: crate::Iface
 #[derive(Clone)]
 pub struct Lab {
     pub(crate) inner: Arc<LabDropGuard>,
