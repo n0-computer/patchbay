@@ -549,7 +549,7 @@ impl LabBuilder {
     /// values in every run. A device interface's ingress is keyed by the
     /// device and the interface, a router's downlink by the router and
     /// `downlink`, and a region link's end by the region and its `vr-` veth.
-    /// Applying a seeded condition fails on kernels before 6.6.
+    /// A seeded condition fails to apply on kernels before 6.6.
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
         self

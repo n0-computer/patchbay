@@ -406,7 +406,7 @@ impl LinkCondition {
         self
     }
 
-    /// Checks that `tbf` can express the rate cap, which `Some(0)` is not.
+    /// Returns an error for a rate cap of `Some(0)`, since `tbf` cannot express it.
     pub(crate) fn check(&self) -> Result<()> {
         if self.rate_kbit == Some(0) {
             bail!(
@@ -765,7 +765,7 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
 
 /// Applies netem impairment on `ifname`. Caller must already be in the target ns.
 ///
-/// When a `tc` command fails, `ifname` is left without impairment.
+/// A failed `tc` command leaves `ifname` without impairment.
 ///
 /// # Errors
 ///
@@ -781,7 +781,7 @@ pub(crate) async fn apply_impair(ifname: &str, cond: LinkCondition) -> Result<()
     added
 }
 
-/// Adds the qdiscs of `cond` to `ifname`, which has none.
+/// Adds the qdiscs of `cond` to a bare `ifname`.
 async fn add_impair(ifname: &str, cond: LinkCondition) -> Result<()> {
     let qdisc = Qdisc::new(ifname);
     qdisc.add_netem_root(cond).await?;
