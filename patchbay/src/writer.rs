@@ -19,6 +19,8 @@ use crate::{
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Test outcome communicated from [`TestGuard`] to the writer on shutdown.
+///
+/// [`TestGuard`]: crate::TestGuard
 pub(crate) const STATUS_UNKNOWN: u8 = 0;
 pub(crate) const STATUS_SUCCESS: u8 = 1;
 pub(crate) const STATUS_FAILED: u8 = 2;
@@ -111,6 +113,8 @@ impl LabWriter {
 
     /// Append event to events.jsonl buffer and update shared state.
     /// Does NOT flush -- call [`flush_events`] to persist to disk.
+    ///
+    /// [`flush_events`]: Self::flush_events
     fn append_event(&self, event: &LabEvent) -> Result<()> {
         self.events_file.append(event)?;
         self.shared_state.lock().expect("poisoned").apply(event);

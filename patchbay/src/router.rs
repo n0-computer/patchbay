@@ -781,7 +781,7 @@ pub enum RouterPreset {
     /// subscribers via CGNAT. RFC 6888 mandates endpoint-independent mapping
     /// (EIM). In practice most compliant deployments pair EIM with
     /// address-and-port-dependent filtering (APDF), matching
-    /// [`Nat::Moderate`](crate::Nat::Moderate), rather than the more permissive EIF
+    /// [`Nat::Moderate`], rather than the more permissive EIF
     /// that the original "full cone CGNAT" description implied. Standard
     /// UDP hole-punching succeeds. IPv6 addresses are globally routable but
     /// the firewall blocks unsolicited inbound.
@@ -806,7 +806,7 @@ pub enum RouterPreset {
     /// CGN. When testing keep-alive behavior for a specific carrier,
     /// override with `.udp_stream_timeout(secs)`.
     ///
-    /// patchbay simulates this as [`Nat::Strict`](crate::Nat::Strict) with
+    /// patchbay simulates this as [`Nat::Strict`] with
     /// random port allocation. Real port-preserving symmetric CGNAT
     /// (SYMPP, punchable through port prediction) is not modeled
     /// distinctly; see [the NAT limits

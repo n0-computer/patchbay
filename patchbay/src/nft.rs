@@ -359,6 +359,8 @@ table ip6 nat {{
 /// Uses a separate `table inet fw` at priority 10 to avoid conflicts with the
 /// NAT filter table (`ip filter` at priority 0). Handles both inbound blocking
 /// and outbound port restrictions in a single unified chain.
+///
+/// [`FirewallConfig`]: crate::FirewallConfig
 fn generate_firewall_rules(cfg: &crate::firewall::FirewallConfig, wan_if: &str) -> String {
     use crate::firewall::PortPolicy;
 
@@ -413,6 +415,8 @@ fn generate_firewall_rules(cfg: &crate::firewall::FirewallConfig, wan_if: &str) 
 }
 
 /// Applies firewall rules for a router. No-op for [`Firewall::None`].
+///
+/// [`Firewall::None`]: crate::Firewall::None
 pub(crate) async fn apply_firewall(
     netns: &netns::NetnsManager,
     ns: &str,
