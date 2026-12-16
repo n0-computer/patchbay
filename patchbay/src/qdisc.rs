@@ -1173,11 +1173,11 @@ mod tests {
     }
 
     #[test]
-    fn parses_qdisc_stats() {
+    fn parses_qdisc_stats() -> Result<()> {
         let shown = include_bytes!("../tests/fixtures/tc-stats-netem-tbf.json");
-        let stats = QdiscStats::parse_list(shown).expect("parses");
+        let stats = QdiscStats::parse_list(shown)?;
         let [netem, tbf] = stats.as_slice() else {
-            panic!("two qdiscs: {stats:?}");
+            bail!("two qdiscs: {stats:?}");
         };
         assert_eq!(
             (netem.kind.as_str(), netem.handle.as_str(), &netem.parent),
@@ -1189,7 +1189,7 @@ mod tests {
             ("tbf", Some("1:1"))
         );
         let shown = include_bytes!("../tests/fixtures/tc-stats-in-order.json");
-        let stats = QdiscStats::parse_list(shown).expect("parses");
+        let stats = QdiscStats::parse_list(shown)?;
         assert_eq!(
             stats
                 .iter()
@@ -1197,7 +1197,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(712, 10), (712, 10)]
         );
-        assert!(QdiscStats::parse_list(b"[]").expect("parses").is_empty());
+        assert!(QdiscStats::parse_list(b"[]")?.is_empty());
+        Ok(())
     }
 
     #[test]
