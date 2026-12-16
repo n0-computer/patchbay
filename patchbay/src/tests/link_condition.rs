@@ -1341,3 +1341,30 @@ async fn a_rejected_condition_is_an_error() -> Result<()> {
         .is_err());
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+#[traced_test]
+async fn in_order_reaches_the_netem() -> Result<()> {
+    check_caps()?;
+    let lab = Lab::new().await?;
+    let dc = lab.add_router("dc1").build().await?;
+    let dev = lab
+        .add_device("dev1")
+        .iface("eth0", dc.id())
+        .build()
+        .await?;
+    let cond = LinkCondition::wifi().in_order(true);
+    dev.iface("eth0")
+        .context("eth0")?
+        .set_condition(cond, LinkDirection::Egress)
+        .await?;
+    let shown = dev.run_sync(|| {
+        let out = std::process::Command::new("tc")
+            .args(["-j", "qdisc", "show", "dev", "eth0"])
+            .output()?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    })?;
+    assert!(shown.contains("\"rate\":{\"rate\":1250000000"), "{shown}");
+    assert!(shown.contains("\"kind\":\"tbf\""), "{shown}");
+    Ok(())
+}

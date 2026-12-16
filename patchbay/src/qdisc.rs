@@ -76,6 +76,12 @@ pub struct LinkCondition {
     pub buffer_ms: Option<u32>,
     /// Packet reordering percentage, from 0.0 to 100.0.
     pub reorder_pct: f32,
+    /// Keeps packets in order despite jitter, except for `reorder_pct`.
+    ///
+    /// Jitter alone lets a packet overtake the ones ahead of it. With this
+    /// set, netem gets a 10 Gbit/s `rate`. A rate holds each packet until the
+    /// one ahead of it is sent, and adds about 1 us per packet.
+    pub in_order: bool,
     /// Packet duplication percentage, from 0.0 to 100.0.
     pub duplicate_pct: f32,
     /// Bit-error corruption percentage, from 0.0 to 100.0.
@@ -114,6 +120,7 @@ impl LinkCondition {
             loss_burst_pkts: None,
             buffer_ms: None,
             reorder_pct: 0.0,
+            in_order: false,
             duplicate_pct: 0.0,
             corrupt_pct: 0.0,
             jitter_dist: None,
@@ -347,6 +354,12 @@ impl LinkCondition {
         self
     }
 
+    /// Keeps packets in order despite jitter, except for `reorder_pct`.
+    pub const fn in_order(mut self, in_order: bool) -> Self {
+        self.in_order = in_order;
+        self
+    }
+
     /// Sets the packet duplication percentage.
     pub const fn duplicate_pct(mut self, pct: f32) -> Self {
         self.duplicate_pct = pct;
@@ -408,6 +421,8 @@ impl<'de> Deserialize<'de> for LinkCondition {
             #[serde(deserialize_with = "coerce::or_string")]
             reorder_pct: f32,
             #[serde(deserialize_with = "coerce::or_string")]
+            in_order: bool,
+            #[serde(deserialize_with = "coerce::or_string")]
             duplicate_pct: f32,
             #[serde(deserialize_with = "coerce::or_string")]
             corrupt_pct: f32,
@@ -436,6 +451,7 @@ impl<'de> Deserialize<'de> for LinkCondition {
                 loss_burst_pkts: f.loss_burst_pkts,
                 buffer_ms: f.buffer_ms,
                 reorder_pct: f.reorder_pct,
+                in_order: f.in_order,
                 duplicate_pct: f.duplicate_pct,
                 corrupt_pct: f.corrupt_pct,
                 jitter_dist: f.jitter_dist,
@@ -664,6 +680,9 @@ fn netem_args(limits: &LinkCondition) -> Vec<String> {
         if let Some(bytes) = slots.bytes {
             args.extend(["bytes".into(), bytes.to_string()]);
         }
+    }
+    if limits.in_order && limits.jitter_ms > 0 {
+        args.extend(["rate".into(), "10gbit".into()]);
     }
     if let Some(seed) = limits.seed {
         args.extend(["seed".into(), seed.to_string()]);
@@ -965,6 +984,25 @@ mod tests {
         // Sim files substitute `${matrix.seed}` as a string.
         assert_eq!(parse(r#"condition = { seed = "7" }"#).seed, Some(7));
         assert_eq!(parse("condition = { latency_ms = 1 }").seed, None);
+    }
+
+    #[test]
+    fn in_order_adds_a_rate_only_with_jitter() {
+        let cond = LinkCondition::new()
+            .latency_ms(10)
+            .jitter_ms(2)
+            .reorder_pct(1.0)
+            .in_order(true)
+            .seed(7);
+        assert_eq!(
+            netem_args(&cond).join(" "),
+            "delay 10ms 2ms reorder 1.000% rate 10gbit seed 7"
+        );
+        let steady = LinkCondition::new().latency_ms(10).in_order(true);
+        assert_eq!(netem_args(&steady).join(" "), "delay 10ms");
+        assert!(parse("condition = { in_order = true }").in_order);
+        assert!(parse(r#"condition = { in_order = "true" }"#).in_order);
+        assert!(!parse("condition = { latency_ms = 1 }").in_order);
     }
 
     #[test]

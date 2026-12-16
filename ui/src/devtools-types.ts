@@ -59,6 +59,7 @@ export interface LinkCondition {
   loss_burst_pkts: number | null // null = independent (Bernoulli) loss; >=2 = bursty
   buffer_ms: number | null // null = default 400ms rate-limiter buffer
   reorder_pct: number
+  in_order: boolean // keeps packets in order despite jitter
   duplicate_pct: number
   corrupt_pct: number
   jitter_dist: DelayDist | null // null = uniform jitter
