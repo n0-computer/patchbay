@@ -200,8 +200,8 @@ pub(crate) struct LabInner {
     pub shared_state: Arc<std::sync::Mutex<crate::event::LabState>>,
     /// Registry for flushing all buffered writers during lab shutdown.
     pub flush_registry: Arc<crate::writer::FlushRegistry>,
-    /// Containers of the lab, by name. See [`LabInner::register_container`].
-    pub containers: std::sync::Mutex<HashMap<String, crate::container::ContainerEntry>>,
+    /// Containers of the lab, by name.
+    pub containers: crate::container::ContainerRegistry,
 }
 
 impl Drop for LabInner {
@@ -256,7 +256,7 @@ impl Drop for LabDropGuard {
         self.0.netns.cancel_all_workers();
         // Flush all buffered file writers to disk.
         self.0.flush_registry.flush_all();
-        self.0.remove_containers(|_| true);
+        self.0.containers.remove_all();
 
         // Determine final status from the test guard.
         let status = match self.0.test_status.load(Ordering::Acquire) {
@@ -278,13 +278,15 @@ impl LabInner {
     /// Removes a device, see [`Lab::remove_device`].
     pub(crate) fn remove_device(&self, id: NodeId) -> Result<()> {
         let dev = self.core.lock().expect("poisoned").remove_device(id)?;
-        // Processes that keep the namespace, such as containers until podman
-        // removes them, would keep the links too.
-        if let Err(err) = self.delete_links(&dev) {
-            warn!(device = %dev.name, err = %format_args!("{err:#}"), "could not delete the links of a removed device");
+        // A container keeps the namespace, and with it the links, until podman
+        // removes it. Other devices leave link deletion to the kernel.
+        if self.containers.has_device(id) {
+            if let Err(err) = self.delete_links(&dev) {
+                warn!(device = %dev.name, err = %format_args!("{err:#}"), "could not delete the links of a removed device");
+            }
         }
         self.netns.remove_worker(&dev.ns);
-        self.remove_containers(|entry| entry.device == id);
+        self.containers.remove_for_device(id);
         self.emit(LabEventKind::DeviceRemoved {
             name: dev.name.to_string(),
         });
@@ -1148,7 +1150,7 @@ impl Lab {
 
     /// Removes a device from the lab, destroying its interfaces and namespace.
     ///
-    /// This also removes the [`Container`](crate::Container)s in the device.
+    /// This also removes the containers in the device.
     pub fn remove_device(&self, id: NodeId) -> Result<()> {
         self.inner.remove_device(id)
     }

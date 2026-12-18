@@ -108,7 +108,7 @@ impl crate::Lab {
     ///
     /// Wire it like a device, then call
     /// [`build`](ContainerBuilder::build). See
-    /// [`Container`](crate::Container) for its lifetime and the host
+    /// [`Container`] for its lifetime and the host
     /// requirements.
     ///
     /// # Examples
@@ -151,7 +151,7 @@ impl crate::Lab {
     /// config or [`add_container`](Self::add_container) has its device's name.
     pub fn container_by_name(&self, name: &str) -> Option<Container> {
         let (device, inner) = {
-            let containers = self.inner.containers.lock().expect("poisoned");
+            let containers = self.inner.containers.entries();
             let entry = containers.get(name)?;
             (entry.device, entry.live()?)
         };
@@ -165,7 +165,7 @@ impl Device {
     /// The container shares the device's network namespace, so code in the
     /// device reaches it on `127.0.0.1`. `name` is its name in the lab, for
     /// [`Lab::container_by_name`](crate::Lab::container_by_name), and must be
-    /// unique among the lab's containers. See [`Container`](crate::Container)
+    /// unique among the lab's containers. See [`Container`]
     /// for its lifetime.
     ///
     /// The build sets `ip_unprivileged_port_start` and `ping_group_range` in
@@ -548,7 +548,7 @@ pub(crate) fn parse_volume(spec: &str) -> Result<(&str, &str, bool)> {
 ///
 /// A device with this table runs the image as a container, see
 /// [`Lab::add_container`](crate::Lab::add_container). The fields map to the
-/// methods of [`ContainerBuilder`](crate::ContainerBuilder).
+/// methods of [`ContainerBuilder`].
 #[derive(serde::Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ContainerConfig {
@@ -995,6 +995,26 @@ pub fn containers_supported() -> bool {
     crate::userns::find_in_path(PODMAN).is_some() && PodmanUserns::get().is_ok()
 }
 
+/// Returns whether a container test skips, given whether containers are `supported`.
+///
+/// Prints why it skips.
+///
+/// # Errors
+///
+/// If `supported` is false and `PATCHBAY_EXPECT_CONTAINERS` is set, as in CI.
+#[doc(hidden)]
+pub fn skip_container_test(supported: bool) -> Result<bool> {
+    if supported {
+        return Ok(false);
+    }
+    let reason = "podman or a subordinate id range is missing";
+    if std::env::var_os("PATCHBAY_EXPECT_CONTAINERS").is_some() {
+        bail!("{reason}, but PATCHBAY_EXPECT_CONTAINERS is set");
+    }
+    eprintln!("skipping: {reason}");
+    Ok(true)
+}
+
 /// Detaches all mounts stacked on `path`.
 fn detach_mounts(path: &std::ffi::CStr) {
     // Fails with EINVAL once no mount is left, or on a locked mount. The bound
@@ -1257,6 +1277,45 @@ impl ContainerEntry {
     }
 }
 
+/// The containers of a lab, by name.
+#[derive(Default)]
+pub(crate) struct ContainerRegistry(Mutex<HashMap<String, ContainerEntry>>);
+
+impl ContainerRegistry {
+    /// Locks the entries.
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, ContainerEntry>> {
+        self.0.lock().expect("poisoned")
+    }
+
+    /// Returns whether the device `id` has a container.
+    pub(crate) fn has_device(&self, id: crate::NodeId) -> bool {
+        self.entries().values().any(|entry| entry.device == id)
+    }
+
+    /// Removes all containers.
+    pub(crate) fn remove_all(&self) {
+        self.remove_where(|_| true);
+    }
+
+    /// Removes the containers in the device `id`.
+    pub(crate) fn remove_for_device(&self, id: crate::NodeId) {
+        self.remove_where(|entry| entry.device == id);
+    }
+
+    /// Removes the containers that `filter` selects.
+    ///
+    /// The removal runs after the registry lock is released.
+    fn remove_where(&self, filter: impl Fn(&ContainerEntry) -> bool) {
+        let removed: Vec<_> = self
+            .entries()
+            .extract_if(|_, entry| filter(entry))
+            .collect();
+        for (_, entry) in removed {
+            entry.remove();
+        }
+    }
+}
+
 /// Fails if a live container in `containers` has this name.
 fn ensure_container_name_free(
     containers: &HashMap<String, ContainerEntry>,
@@ -1282,7 +1341,7 @@ impl LabInner {
     ) -> Result<()> {
         // Checked under the registry lock: `remove_device` and the lab drop
         // remove the device or cancel first, and drain the registry after.
-        let mut containers = self.containers.lock().expect("poisoned");
+        let mut containers = self.containers.entries();
         if self.core.lock().expect("poisoned").device(device).is_none() {
             bail!("the device of container '{name}' was removed");
         }
@@ -1303,22 +1362,7 @@ impl LabInner {
 
     /// Fails if a live container has this name.
     pub(crate) fn ensure_container_name_free(&self, name: &str) -> Result<()> {
-        ensure_container_name_free(&self.containers.lock().expect("poisoned"), name)
-    }
-
-    /// Removes the containers that `filter` selects from the registry.
-    ///
-    /// The removal runs after the registry lock is released.
-    pub(crate) fn remove_containers(&self, filter: impl Fn(&ContainerEntry) -> bool) {
-        let removed: Vec<_> = self
-            .containers
-            .lock()
-            .expect("poisoned")
-            .extract_if(|_, entry| filter(entry))
-            .collect();
-        for (_, entry) in removed {
-            entry.remove();
-        }
+        ensure_container_name_free(&self.containers.entries(), name)
     }
 
     /// Removes a device whose build failed or was cancelled.
@@ -2367,8 +2411,9 @@ mod tests {
     #[test]
     fn podman_userns_created_in_parallel() {
         // Not `containers_supported`, which would create the namespace.
-        if crate::userns::find_in_path(PODMAN).is_none() || !crate::userns::root_is_mapped() {
-            eprintln!("skipping: podman or a subordinate id range is missing");
+        let supported =
+            crate::userns::find_in_path(PODMAN).is_some() && crate::userns::root_is_mapped();
+        if skip_container_test(supported).unwrap() {
             return;
         }
         let threads = 16;
@@ -2391,8 +2436,7 @@ mod tests {
     /// overrides it.
     #[test]
     fn podman_ignores_a_remote_container_host() {
-        if !containers_supported() {
-            eprintln!("skipping: podman or a subordinate id range is missing");
+        if skip_container_test(containers_supported()).unwrap() {
             return;
         }
         let output = runtime_command()

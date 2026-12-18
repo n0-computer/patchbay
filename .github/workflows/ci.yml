@@ -50,8 +50,19 @@ jobs:
           # The runner has a subordinate id range, so root must work.
           PATCHBAY_EXPECT_ROOT: "1"
 
+      - name: Test containers
+        run: |
+          podman --version
+          cargo nextest run --locked --workspace --all-features --profile ci -E 'test(/container/) | binary(container_crash)'
+        env:
+          PATCHBAY_EXPECT_ROOT: "1"
+          PATCHBAY_EXPECT_CONTAINERS: "1"
+
       - name: Clippy
         run: cargo clippy --locked --workspace --tests -- -D warnings
+
+      - name: Clippy with all features
+        run: cargo clippy --locked --workspace --all-features --tests -- -D warnings
 
       - name: Clippy without default features
         run: cargo clippy --locked -p patchbay --no-default-features --all-targets -- -D warnings

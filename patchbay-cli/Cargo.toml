@@ -43,6 +43,8 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
 
 [features]
 default = ["serve", "upload", "vm"]
+# Sim devices and steps that run OCI containers with podman.
+containers = ["patchbay/containers", "patchbay-runner/containers"]
 serve = ["dep:patchbay-server"]
 upload = ["dep:reqwest"]
 vm = ["dep:patchbay-vm"]

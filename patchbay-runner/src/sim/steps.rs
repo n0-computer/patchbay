@@ -845,48 +845,38 @@ struct StepTarget<'a> {
 }
 
 /// A process that a `run` or `spawn` step started.
-pub(crate) enum StepChild {
-    /// Runs in the device's network namespace on the host file system.
-    Host(std::process::Child),
-    /// Runs inside a container of the device.
-    Container(patchbay::ContainerChildSync),
-}
-
-impl StepChild {
+pub(crate) trait StepChild: Send {
     /// Takes the stdout and stderr pipes, which must be piped.
-    fn take_output(&mut self) -> Result<(ChildStdout, ChildStderr)> {
-        let (stdout, stderr) = match self {
-            Self::Host(child) => (child.stdout.take(), child.stderr.take()),
-            Self::Container(child) => (child.stdout.take(), child.stderr.take()),
-        };
-        Ok((
-            stdout.context("take stdout")?,
-            stderr.context("take stderr")?,
-        ))
-    }
+    fn take_output(&mut self) -> Result<(ChildStdout, ChildStderr)>;
 
     /// Returns the exit status if the process exited, without waiting.
-    pub(crate) fn try_wait(&mut self) -> Result<Option<ExitStatus>> {
-        match self {
-            Self::Host(child) => Ok(child.try_wait()?),
-            Self::Container(child) => child.try_wait(),
-        }
-    }
+    fn try_wait(&mut self) -> Result<Option<ExitStatus>>;
 
     /// Waits for the process to exit and returns its status.
-    pub(crate) fn wait(&mut self) -> Result<ExitStatus> {
-        match self {
-            Self::Host(child) => Ok(child.wait()?),
-            Self::Container(child) => child.wait(),
-        }
-    }
+    fn wait(&mut self) -> Result<ExitStatus>;
 
     /// Kills the process. For a container, also its child processes.
-    pub(crate) fn kill(&mut self) -> Result<()> {
-        match self {
-            Self::Host(child) => Ok(child.kill()?),
-            Self::Container(child) => child.kill(),
-        }
+    fn kill(&mut self) -> Result<()>;
+}
+
+/// A process in the device's network namespace on the host file system.
+impl StepChild for std::process::Child {
+    fn take_output(&mut self) -> Result<(ChildStdout, ChildStderr)> {
+        let stdout = self.stdout.take().context("take stdout")?;
+        let stderr = self.stderr.take().context("take stderr")?;
+        Ok((stdout, stderr))
+    }
+
+    fn try_wait(&mut self) -> Result<Option<ExitStatus>> {
+        Ok(std::process::Child::try_wait(self)?)
+    }
+
+    fn wait(&mut self) -> Result<ExitStatus> {
+        Ok(std::process::Child::wait(self)?)
+    }
+
+    fn kill(&mut self) -> Result<()> {
+        Ok(std::process::Child::kill(self)?)
     }
 }
 
@@ -900,7 +890,7 @@ fn spawn_step_command(
     extra_env: &HashMap<String, String>,
     stdout: Stdio,
     stderr: Stdio,
-) -> Result<StepChild> {
+) -> Result<Box<dyn StepChild>> {
     let Some((program, args)) = parts.split_first() else {
         bail!("empty cmd");
     };
@@ -923,21 +913,19 @@ fn spawn_step_command(
     }
 
     if target.container {
-        let container = state
-            .lab
-            .container_by_name(device)
-            .filter(|container| container.id() == node.id())
-            .ok_or_else(|| anyhow!("device '{device}' has no container"))?;
-        let mut cmd = container
-            .command(program)
-            .args(args.iter().cloned())
-            .envs(env)
-            .stdout(stdout)
-            .stderr(stderr);
-        if target.root {
-            cmd = cmd.user("0");
-        }
-        return Ok(StepChild::Container(cmd.spawn_sync()?));
+        #[cfg(feature = "containers")]
+        return super::container::spawn(
+            &state.lab,
+            &node,
+            target.root,
+            program,
+            args,
+            env,
+            stdout,
+            stderr,
+        );
+        #[cfg(not(feature = "containers"))]
+        bail!("`container = true` needs a patchbay built with the `containers` feature");
     }
 
     let mut cmd = std::process::Command::new(program);
@@ -947,7 +935,7 @@ fn spawn_step_command(
     } else {
         node.spawn_command_sync(cmd)
     }?;
-    Ok(StepChild::Host(child))
+    Ok(Box::new(child))
 }
 
 pub(crate) fn spawn_pipe_pump<R: Read + Send + 'static>(

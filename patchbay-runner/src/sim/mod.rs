@@ -1,5 +1,7 @@
 pub mod build;
 pub mod capture;
+#[cfg(feature = "containers")]
+mod container;
 pub mod env;
 pub mod matrix;
 pub mod progress;

@@ -759,8 +759,9 @@ one of these names.
 A device with a `container` table runs an OCI image with podman. It is wired
 like any other device, and other devices reach the service at
 `$NETSIM_IP_<DEVICE>`. The lab starts the container before the first step and
-removes it when the sim ends. See [Running Containers](../guide/containers.md)
-for the host requirements.
+removes it when the sim ends. This needs patchbay built with the `containers`
+cargo feature. See [Running Containers](../guide/containers.md) for the host
+requirements.
 
 ```toml
 [device.web.container]

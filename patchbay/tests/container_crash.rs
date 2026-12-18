@@ -126,7 +126,7 @@ impl Holder {
 /// Skips without container support. Afterwards, kills the holder if it
 /// still runs, and removes its containers if the test failed.
 fn with_holder(own_group: bool, test: impl FnOnce(&mut Holder) -> Result<()>) -> Result<()> {
-    if !can_run() {
+    if skip()? {
         return Ok(());
     }
     let mut holder = Holder::start(own_group)?;
@@ -180,17 +180,14 @@ fn child_command(role: &str) -> Result<Command> {
     Ok(command)
 }
 
-/// Returns whether the test can run, and prints why not otherwise.
+/// Returns whether the test skips, see [`patchbay::skip_container_test`].
 ///
 /// The check needs patchbay's user namespace, so a `check` child runs it.
-fn can_run() -> bool {
+fn skip() -> Result<bool> {
     let supported = child_command("check")
         .and_then(|mut command| Ok(command.output()?))
         .is_ok_and(|output| output.status.success());
-    if !supported {
-        eprintln!("skipping: podman or a subordinate id range is missing");
-    }
-    supported
+    patchbay::skip_container_test(supported)
 }
 
 /// Runs podman as the host user, outside any patchbay namespace.

@@ -418,19 +418,22 @@ checks = ["as-root.uid == 0", "as-user.uid == {uid}"]
             .expect("run root-step sim");
     }
 
-    /// Container devices serve other devices, and container steps run inside them.
-    ///
-    /// A plain device reaches the container at `$NETSIM_IP_<DEVICE>`. `run`
-    /// and `spawn` steps with `container = true` run in the image's file
-    /// system, with the step env, with output captures, and as the image's
-    /// user. Skips without container support.
-    #[tokio::test(flavor = "current_thread")]
-    async fn container_devices_and_steps() {
-        if !patchbay::containers_supported() {
-            eprintln!("skipping: podman or a subordinate id range is missing");
-            return;
-        }
-        let sim = r#"
+    #[cfg(feature = "containers")]
+    mod containers {
+        use super::*;
+
+        /// Container devices serve other devices, and container steps run inside them.
+        ///
+        /// A plain device reaches the container at `$NETSIM_IP_<DEVICE>`. `run`
+        /// and `spawn` steps with `container = true` run in the image's file
+        /// system, with the step env, with output captures, and as the image's
+        /// user. Skips without container support.
+        #[tokio::test(flavor = "current_thread")]
+        async fn container_devices_and_steps() {
+            if patchbay::skip_container_test(patchbay::containers_supported()).unwrap() {
+                return;
+            }
+            let sim = r#"
 [sim]
 name = "container-steps"
 
@@ -506,24 +509,24 @@ cmd = ["pgrep", "-f", "sleep 4245"]
 [[step]]
 action = "assert"
 checks = [
-    "fetch.status == 200",
-    "info.release matches ^[0-9]+\\.[0-9]+",
-    "info.greeting matches ^hello-[0-9.]+$",
-    "server.uid == 0",
-    "whoami.user == curl_user",
+        "fetch.status == 200",
+        "info.release matches ^[0-9]+\\.[0-9]+",
+        "info.greeting matches ^hello-[0-9.]+$",
+        "server.uid == 0",
+        "whoami.user == curl_user",
 ]
 "#;
-        run_sim_toml("container-steps", sim)
-            .await
-            .expect("run container-steps sim");
-    }
+            run_sim_toml("container-steps", sim)
+                .await
+                .expect("run container-steps sim");
+        }
 
-    /// A step with `container = true` on a device without a container fails.
-    ///
-    /// The error names the device.
-    #[tokio::test(flavor = "current_thread")]
-    async fn container_step_on_a_plain_device_fails() {
-        let sim = r#"
+        /// A step with `container = true` on a device without a container fails.
+        ///
+        /// The error names the device.
+        #[tokio::test(flavor = "current_thread")]
+        async fn container_step_on_a_plain_device_fails() {
+            let sim = r#"
 [sim]
 name = "container-step-plain"
 
@@ -540,14 +543,59 @@ device = "plain"
 container = true
 cmd = ["true"]
 "#;
-        let err = run_sim_toml("container-step-plain", sim)
-            .await
-            .expect_err("sim should fail");
-        let err = format!("{err:#}");
-        assert!(
-            err.contains("device 'plain' has no container"),
-            "unexpected error: {err}"
-        );
+            let err = run_sim_toml("container-step-plain", sim)
+                .await
+                .expect_err("sim should fail");
+            let err = format!("{err:#}");
+            assert!(
+                err.contains("device 'plain' has no container"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "containers"))]
+    mod without_containers {
+        use super::*;
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn containers_need_the_feature() {
+            let device = r#"
+[sim]
+name = "container-device"
+
+[[router]]
+name = "dc"
+
+[device.web.container]
+image = "docker.io/library/nginx:alpine"
+
+[device.web.eth0]
+gateway = "dc"
+"#;
+            let step = r#"
+[sim]
+name = "container-step"
+
+[[router]]
+name = "dc"
+
+[device.plain.eth0]
+gateway = "dc"
+
+[[step]]
+action = "run"
+id = "info"
+device = "plain"
+container = true
+cmd = ["true"]
+"#;
+            for (name, sim) in [("container-device", device), ("container-step", step)] {
+                let err = run_sim_toml(name, sim).await.expect_err("sim should fail");
+                let err = format!("{err:#}");
+                assert!(err.contains("`containers` feature"), "{name}: {err}");
+            }
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

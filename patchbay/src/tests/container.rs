@@ -20,11 +20,7 @@ const MISSING_IMAGE: &str = "localhost/patchbay-test/no-such-image:1";
 /// Fails without the lab capabilities, like the other lab tests.
 fn skip_without_containers() -> Result<bool> {
     check_caps()?;
-    let supported = containers_supported();
-    if !supported {
-        eprintln!("skipping: podman or a subordinate id range is missing");
-    }
-    Ok(!supported)
+    skip_container_test(containers_supported())
 }
 
 /// Creates a lab with one router named `net`.

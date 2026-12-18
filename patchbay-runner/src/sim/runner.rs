@@ -56,7 +56,7 @@ pub struct SimState {
 }
 
 pub(crate) struct GenericProcess {
-    pub(crate) child: crate::sim::steps::StepChild,
+    pub(crate) child: Box<dyn crate::sim::steps::StepChild>,
     pub(crate) stdout_pump: Option<thread::JoinHandle<Result<()>>>,
     pub(crate) stderr_pump: Option<thread::JoinHandle<Result<()>>>,
     pub(crate) capture_reader: Option<thread::JoinHandle<Result<()>>>,
@@ -1937,6 +1937,15 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn sim_state_and_run_sims_are_send() {
+        fn assert_send<T: Send>(_: &T) {}
+        fn assert_send_type<T: Send>() {}
+        assert_send_type::<SimState>();
+        let future = crate::run_sims(vec![], PathBuf::new(), vec![], false, None, true, None);
+        assert_send(&future);
+    }
 
     fn temp_dir(prefix: &str) -> PathBuf {
         let ts = SystemTime::now()

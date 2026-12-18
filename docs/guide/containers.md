@@ -11,6 +11,18 @@ to a router, and a lab IP, exactly like a device created with
 The difference is only what runs inside it: an OCI image instead of a Rust
 closure. Other lab devices reach the service at the container's lab IP.
 
+Container support is behind the `containers` cargo feature, which is off by
+default:
+
+```toml
+[dev-dependencies]
+patchbay = { version = "0.8", features = ["containers"] }
+```
+
+For sims, build the `patchbay` CLI with `--features containers`. Without the
+feature, a lab or sim with a `container` table fails to load, and a step with
+`container = true` fails, with an error that names the feature.
+
 ## Example
 
 ```rust,ignore
