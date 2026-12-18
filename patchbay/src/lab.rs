@@ -16,11 +16,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use ipnet::{Ipv4Net, Ipv6Net};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, debug_span};
+use tracing::{debug, debug_span, warn};
 
 pub use crate::qdisc::{DelayDist, LinkCondition, QdiscStats, Slots};
 use crate::{
     config::LabConfig,
+    container::ContainerConfig,
     core::{
         self, CoreConfig, DeviceData, DownstreamPool, NetworkCore, NodeId, RouterData,
         RA_DEFAULT_ENABLED, RA_DEFAULT_INTERVAL_SECS, RA_DEFAULT_LIFETIME_SECS,
@@ -199,6 +200,8 @@ pub(crate) struct LabInner {
     pub shared_state: Arc<std::sync::Mutex<crate::event::LabState>>,
     /// Registry for flushing all buffered writers during lab shutdown.
     pub flush_registry: Arc<crate::writer::FlushRegistry>,
+    /// Containers of the lab, by name.
+    pub containers: crate::container::ContainerRegistry,
 }
 
 impl Drop for LabInner {
@@ -253,6 +256,7 @@ impl Drop for LabDropGuard {
         self.0.netns.cancel_all_workers();
         // Flush all buffered file writers to disk.
         self.0.flush_registry.flush_all();
+        self.0.containers.remove_all();
 
         // Determine final status from the test guard.
         let status = match self.0.test_status.load(Ordering::Acquire) {
@@ -271,6 +275,49 @@ impl Drop for LabDropGuard {
 }
 
 impl LabInner {
+    /// Removes a device, see [`Lab::remove_device`].
+    pub(crate) fn remove_device(&self, id: NodeId) -> Result<()> {
+        let dev = self.core.lock().expect("poisoned").remove_device(id)?;
+        // A container keeps the namespace, and with it the links, until podman
+        // removes it. Other devices leave link deletion to the kernel.
+        if self.containers.has_device(id) {
+            if let Err(err) = self.delete_links(&dev) {
+                warn!(device = %dev.name, err = %format_args!("{err:#}"), "could not delete the links of a removed device");
+            }
+        }
+        self.netns.remove_worker(&dev.ns);
+        self.containers.remove_for_device(id);
+        self.emit(LabEventKind::DeviceRemoved {
+            name: dev.name.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Deletes the interfaces of a device, from a thread in its namespace.
+    fn delete_links(&self, dev: &DeviceData) -> Result<()> {
+        let ifnames: Vec<_> = dev
+            .interfaces
+            .iter()
+            .map(|iface| iface.ifname.clone())
+            .collect();
+        let thread = self.netns.spawn_thread_in(&dev.ns, move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()?;
+            rt.block_on(async {
+                let (connection, netlink) = crate::netlink::connect()?;
+                tokio::spawn(connection);
+                for ifname in &ifnames {
+                    netlink.ensure_link_deleted(ifname).await?;
+                }
+                Ok(())
+            })
+        })?;
+        thread
+            .join()
+            .map_err(|_| anyhow!("the link deletion panicked"))?
+    }
+
     /// Returns a cloned tokio runtime handle for the given namespace.
     pub(crate) fn rt_handle_for(&self, ns: &str) -> Result<tokio::runtime::Handle> {
         self.netns.rt_handle_for(ns)
@@ -734,6 +781,7 @@ impl Lab {
             test_status: test_status.clone(),
             shared_state: shared_state.clone(),
             flush_registry,
+            containers: Default::default(),
         });
         let lab = Self {
             inner: Arc::new(LabDropGuard(lab_inner)),
@@ -898,6 +946,7 @@ impl Lab {
             name: String,
             default_via: Option<String>,
             ifaces: Vec<(String, NodeId, Option<LinkCondition>)>,
+            container: Option<ContainerConfig>,
         }
 
         let dev_data: Vec<ParsedDev> = {
@@ -926,10 +975,11 @@ impl Lab {
                             .map_err(|_| anyhow!("device '{}' count out of range", dev_name))?
                     }
                 };
-                // Interface sub-tables: table-valued keys, excluding scalar device-level keys.
+                let container = ContainerConfig::from_device_table(dev_name, dev_table)?;
+                // Interface sub-tables: table-valued keys, excluding device-level keys.
                 let mut iface_keys: Vec<&String> = dev_table
                     .keys()
-                    .filter(|k| dev_table[*k].is_table())
+                    .filter(|k| *k != "container" && dev_table[*k].is_table())
                     .collect();
                 iface_keys.sort();
                 if iface_keys.is_empty() {
@@ -979,6 +1029,7 @@ impl Lab {
                             name: format!("{dev_name}-{idx}"),
                             default_via: default_via.clone(),
                             ifaces: ifaces.clone(),
+                            container: container.clone(),
                         });
                     }
                 } else {
@@ -986,6 +1037,7 @@ impl Lab {
                         name: dev_name.clone(),
                         default_via,
                         ifaces,
+                        container,
                     });
                 }
             }
@@ -1005,7 +1057,12 @@ impl Lab {
             if let Some(via) = dev.default_via {
                 builder = builder.default_via(&via);
             }
-            builder.build().await?;
+            match dev.container {
+                None => {
+                    builder.build().await?;
+                }
+                Some(container) => container.build(&dev.name, builder).await?,
+            }
         }
 
         Ok(())
@@ -1091,16 +1148,11 @@ impl Lab {
 
     // ── removal ──────────────────────────────────────────────────────────
 
-    /// Removes a device from the lab, destroying its namespace and all interfaces.
+    /// Removes a device from the lab, destroying its interfaces and namespace.
     ///
-    /// The kernel automatically destroys veth pairs when the namespace closes.
+    /// This also removes the containers in the device.
     pub fn remove_device(&self, id: NodeId) -> Result<()> {
-        let dev = self.inner.core.lock().unwrap().remove_device(id)?;
-        self.inner.netns.remove_worker(&dev.ns);
-        self.inner.emit(LabEventKind::DeviceRemoved {
-            name: dev.name.to_string(),
-        });
-        Ok(())
+        self.inner.remove_device(id)
     }
 
     /// Removes a router from the lab, destroying its namespace and all interfaces.

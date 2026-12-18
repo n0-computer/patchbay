@@ -25,6 +25,10 @@ toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[features]
+# Sim devices and steps that run OCI containers, see `patchbay/containers`.
+containers = ["patchbay/containers"]
+
 [dev-dependencies]
 n0-tracing-test = "0.3.0"
 serial_test = "4"

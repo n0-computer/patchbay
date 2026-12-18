@@ -8,11 +8,16 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[package.metadata.docs.rs]
+features = ["containers"]
+
 [features]
 default = ["dns-server"]
 # The in-process lab DNS server (`Lab::dns_server`).
 dns-server = ["dep:simple-dns"]
 iroh-metrics = ["dep:iroh-metrics"]
+# OCI containers as lab devices, run with podman (`Lab::add_container`).
+containers = ["dep:tempfile"]
 
 [dependencies]
 iroh-metrics = { version = "1.0.3", optional = true }
@@ -36,6 +41,7 @@ toml = "1.2"
 tracing = "0.1"
 tracing-core = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi"] }
+tempfile = { version = "3", optional = true }
 
 [dev-dependencies]
 ctor = "1.0"
@@ -46,3 +52,7 @@ noq-udp = "1.7"
 testdir = "0.10"
 # `examples/simple.rs` uses `#[tokio::main]`, which needs the multi-thread runtime.
 tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[[test]]
+name = "container_crash"
+required-features = ["containers"]

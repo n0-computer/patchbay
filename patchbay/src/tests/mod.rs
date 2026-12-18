@@ -34,6 +34,8 @@ use super::*;
 use crate::{check_caps, config};
 
 mod alloc;
+#[cfg(feature = "containers")]
+mod container;
 mod devtools;
 #[cfg(feature = "dns-server")]
 mod dns;

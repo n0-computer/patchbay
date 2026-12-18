@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use tracing::Instrument as _;
 
 use crate::{
@@ -70,7 +70,7 @@ pub struct Device {
     id: NodeId,
     name: Arc<str>,
     ns: Arc<str>,
-    lab: Arc<LabInner>,
+    pub(crate) lab: Arc<LabInner>,
     dispatch: tracing::Dispatch,
 }
 
@@ -860,7 +860,11 @@ impl DeviceBuilder {
         // Emit DeviceAdded event.
         {
             let inner = self.inner.core.lock().expect("poisoned");
-            let d = inner.device(self.id).expect("device just created");
+            let Some(d) = inner.device(self.id) else {
+                drop(inner);
+                self.inner.netns.remove_worker(&dev.ns);
+                bail!("device '{}' was removed during its build", dev.name);
+            };
             let device_state = DeviceState::from_device_data(d, &inner);
 
             self.inner.emit(LabEventKind::DeviceAdded {

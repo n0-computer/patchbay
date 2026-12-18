@@ -189,6 +189,12 @@
 //! [TOML reference](https://n0-computer.github.io/patchbay/reference/toml-reference.html)
 //! for the full syntax.
 //!
+//! # Containers
+//!
+//! With the `containers` cargo feature, off by default, a lab can run OCI
+//! images with podman as devices. See `Lab::add_container` and the
+//! [containers guide](https://n0-computer.github.io/patchbay/guide/containers.html).
+//!
 //! # Requirements
 //!
 //! Linux with unprivileged user namespaces enabled, plus `nft` and `tc` in
@@ -203,6 +209,11 @@ use anyhow::{anyhow, bail, Context, Result};
 pub mod config;
 /// Shared filename constants for the run output directory.
 pub mod consts;
+#[cfg(feature = "containers")]
+pub(crate) mod container;
+#[cfg(not(feature = "containers"))]
+#[path = "no_containers.rs"]
+pub(crate) mod container;
 pub(crate) mod core;
 /// Device handle and builder.
 pub(crate) mod device;
@@ -238,6 +249,11 @@ pub mod util;
 pub(crate) mod wiring;
 pub(crate) mod writer;
 
+#[cfg(feature = "containers")]
+pub use container::{
+    containers_supported, skip_container_test, Container, ContainerBuilder, ContainerChild,
+    ContainerChildSync, ContainerCommand, PullPolicy,
+};
 pub use device::{Device, DeviceBuilder};
 pub use firewall::PortPolicy;
 pub use iface::{Iface, IfaceConfig};

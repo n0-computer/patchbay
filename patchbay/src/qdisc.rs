@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use crate::{lab::LinkDirection, wiring::seed2};
+use crate::{config::coerce, lab::LinkDirection, wiring::seed2};
 
 /// Max retries for transient EAGAIN (os error 11) when spawning `tc` commands.
 const SPAWN_RETRIES: u32 = 3;
@@ -440,29 +440,29 @@ impl<'de> Deserialize<'de> for LinkCondition {
         #[derive(Default, Deserialize)]
         #[serde(default)]
         struct Fields {
-            #[serde(deserialize_with = "coerce::opt_or_string")]
+            #[serde(deserialize_with = "coerce::opt_num_or_string")]
             rate_kbit: Option<u32>,
-            #[serde(deserialize_with = "coerce::or_string")]
+            #[serde(deserialize_with = "coerce::num_or_string")]
             latency_ms: u32,
-            #[serde(deserialize_with = "coerce::or_string")]
+            #[serde(deserialize_with = "coerce::num_or_string")]
             jitter_ms: u32,
-            #[serde(deserialize_with = "coerce::or_string")]
+            #[serde(deserialize_with = "coerce::num_or_string")]
             loss_pct: f32,
-            #[serde(deserialize_with = "coerce::opt_or_string")]
+            #[serde(deserialize_with = "coerce::opt_num_or_string")]
             loss_burst_pkts: Option<u32>,
-            #[serde(deserialize_with = "coerce::opt_or_string")]
+            #[serde(deserialize_with = "coerce::opt_num_or_string")]
             buffer_ms: Option<u32>,
-            #[serde(deserialize_with = "coerce::or_string")]
+            #[serde(deserialize_with = "coerce::num_or_string")]
             reorder_pct: f32,
-            #[serde(deserialize_with = "coerce::or_string")]
+            #[serde(deserialize_with = "coerce::num_or_string")]
             in_order: bool,
-            #[serde(deserialize_with = "coerce::or_string")]
+            #[serde(deserialize_with = "coerce::num_or_string")]
             duplicate_pct: f32,
-            #[serde(deserialize_with = "coerce::or_string")]
+            #[serde(deserialize_with = "coerce::num_or_string")]
             corrupt_pct: f32,
             jitter_dist: Option<DelayDist>,
             slots: Option<Slots>,
-            #[serde(deserialize_with = "coerce::opt_or_string")]
+            #[serde(deserialize_with = "coerce::opt_num_or_string")]
             seed: Option<u64>,
         }
 
@@ -497,52 +497,6 @@ impl<'de> Deserialize<'de> for LinkCondition {
     }
 }
 
-/// Serde helpers that accept both native types and string representations.
-pub(crate) mod coerce {
-    use std::{fmt::Display, str::FromStr};
-
-    use serde::{Deserialize, Deserializer};
-
-    /// A value given either natively or as a string, as matrix substitution
-    /// produces.
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum NumOrStr<T> {
-        Num(T),
-        Str(String),
-    }
-
-    /// Accepts a number or a string, mapping the empty string to the default.
-    pub(super) fn or_string<'de, D, T>(de: D) -> Result<T, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: Deserialize<'de> + FromStr + Default,
-        T::Err: Display,
-    {
-        match NumOrStr::<T>::deserialize(de)? {
-            NumOrStr::Num(n) => Ok(n),
-            NumOrStr::Str(s) if s.is_empty() => Ok(T::default()),
-            NumOrStr::Str(s) => s.parse().map_err(serde::de::Error::custom),
-        }
-    }
-
-    /// Accepts a number, a string, or null, mapping null and the empty string
-    /// to `None` so an unset knob stays unset.
-    pub(crate) fn opt_or_string<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: Deserialize<'de> + FromStr,
-        T::Err: Display,
-    {
-        match Option::<NumOrStr<T>>::deserialize(de)? {
-            None => Ok(None),
-            Some(NumOrStr::Num(n)) => Ok(Some(n)),
-            Some(NumOrStr::Str(s)) if s.is_empty() => Ok(None),
-            Some(NumOrStr::Str(s)) => s.parse().map(Some).map_err(serde::de::Error::custom),
-        }
-    }
-}
-
 /// Delivery slots: netem holds packets and releases them in bursts, the way
 /// wifi, cellular and DOCSIS links share the medium.
 ///
@@ -558,13 +512,13 @@ pub(crate) mod coerce {
 #[non_exhaustive]
 pub struct Slots {
     /// Mean gap between slots in milliseconds.
-    #[serde(deserialize_with = "coerce::or_string")]
+    #[serde(deserialize_with = "coerce::num_or_string")]
     pub ms: f32,
     /// Spread of the gaps in milliseconds, uniform around `ms` without `dist`.
     ///
     /// A spread larger than `ms` clamps the shortest gap to 0, which raises
     /// the mean gap above `ms`.
-    #[serde(default, deserialize_with = "coerce::or_string")]
+    #[serde(default, deserialize_with = "coerce::num_or_string")]
     pub jitter_ms: f32,
     /// Shape of the gaps' spread, `None` for uniform.
     #[serde(default)]
@@ -572,12 +526,12 @@ pub struct Slots {
     /// The most bytes one slot sends, `None` for no limit.
     ///
     /// `tc` rejects values above `i32::MAX` as a negative slot limit.
-    #[serde(default, deserialize_with = "coerce::opt_or_string")]
+    #[serde(default, deserialize_with = "coerce::opt_num_or_string")]
     pub bytes: Option<u32>,
     /// The most packets one slot sends, `None` for no limit.
     ///
     /// `tc` rejects values above `i32::MAX` as a negative slot limit.
-    #[serde(default, deserialize_with = "coerce::opt_or_string")]
+    #[serde(default, deserialize_with = "coerce::opt_num_or_string")]
     pub packets: Option<u32>,
 }
 
