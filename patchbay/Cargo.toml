@@ -21,7 +21,7 @@ derive_more = { version = "2.1.1", features = ["debug", "display", "eq"] }
 futures-lite = "2.7"
 ipnet = { version = "2.12", features = ["serde"] }
 libc = "0.2"
-netlink-packet-core = "0.9"
+netlink-packet-core = "1.0"
 netlink-packet-route = "0.33"
 netlink-proto = "0.13"
 rustix = { version = "1.1", default-features = false, features = ["std", "thread", "process", "pipe"] }
